@@ -58,6 +58,9 @@ def test_release_layout_runtime_image_plus_app_bundle() -> None:
     build = (ROOT / "scripts/package/build_release.sh").read_text(encoding="utf-8")
     assert "--target runtime" in build and "watercast-runtime-${VER}.tar.gz" in build and "--app-only" in build and "VERSION.json" in build
     assert "packaging/패키지_안내.md" in build and "packaging/배포_실행순서.md" in build and "packaging/현장_배포_절차.md" in build  # 문서 세 장이 묶음에 들어간다
+    # 2026-12-04: 다른 모듈용 API 명세도 묶음에 넣는다(원본이 있어야 빌드가 된다)
+    assert '"$OUT/연동_API_안내.md"' in build and (ROOT / "docs/liaison/3세부_연동_API_안내_2026-12-04.md").exists()
+    assert "연동_API_안내.md" in (PKG / "README_설치.md").read_text(encoding="utf-8") and "연동_API_안내.md" in (PKG / "패키지_안내.md").read_text(encoding="utf-8")
     # 2026-10-26: 탐지 엔진(wbms 이미지·모델·입력 영상·보조자료)은 기본 포함 — 1세부 연동 패키지는 하나다. --lite 만 예외
     assert "WITH_WBMS=1; BUILD=1" in build and "--lite" in build and "wbms-0.13.tar.gz" in build and "-detect.tar.gz" not in build
     install = (PKG / "install.sh").read_text(encoding="utf-8")

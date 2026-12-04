@@ -122,6 +122,7 @@ cp packaging/패키지_안내.md "$OUT/패키지_안내.md"
 cp packaging/현장_배포_절차.md "$OUT/현장_배포_절차.md"
 cp packaging/자료_갱신_안내.md "$OUT/자료_갱신_안내.md"
 cp docs/liaison/연계정리_이노뎁_2세부_작성본.md "$OUT/연계정리_이노뎁_2세부.md"
+cp docs/liaison/3세부_연동_API_안내_2026-12-04.md "$OUT/연동_API_안내.md"   # 다른 모듈이 수위·수체 예측을 가져갈 때 쓰는 API 명세
 chmod +x "$OUT"/*.sh
 
 # ── 6. 탐지 엔진 (기본 포함 — 패키지 하나로 1세부 연동) ─────────────────────────
