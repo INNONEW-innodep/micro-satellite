@@ -102,3 +102,35 @@ def test_dockerignore_keeps_dist_and_secrets_out_of_the_image() -> None:
     ignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
     for needed in ("dist", ".env", "backend/data", "/data", "*.h5", ".git"):
         assert needed in ignore, f".dockerignore 에 {needed} 가 없다"
+
+
+@pytest.mark.parametrize(
+    "case, passes, text",
+    [("clean", True, "체크섬 일치"), ("redetected", True, "탐지 산출 2개"), ("corrupt", False, "체크섬 불일치"), ("missing_output", False, "체크섬 불일치")],
+)
+def test_install_integrity_step_passes_redetected_outputs_and_ignores_message_locale(tmp_path: Path, case: str, passes: bool, text: str) -> None:
+    """install.sh 2단계: 묶음에 든 날짜를 다시 탐지해 바뀐 산출(data/wbms_runs)은 통과, 그 밖의 불일치와 빠진 파일은 실패.
+
+    2026-12-04 서버 판 올리기 시험에서 옛 판의 다시 탐지한 산출을 가져오자 설치가 '체크섬 불일치'로 멈췄다.
+    한국어 메시지 로캘에서는 sha256sum 이 OK 를 '성공'으로 찍어 모든 파일이 불일치로 보이므로 로캘도 고정한다.
+    """
+    body = (PKG / "install.sh").read_text(encoding="utf-8")
+    step = body[body.index('log "2/7') : body.index('log "3/7')]
+    tif, qc = "data/wbms_runs/wb/2020/20200302/WB.tif", "data/wbms_runs/wb/2020/20200302/WB_qc.json"
+    for rel, content in {"install.sh": "x", "images/a.tar.gz": "img", tif: "tif", qc: "{}", "문서.md": "doc"}.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(content, encoding="utf-8")
+    subprocess.run("find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS", shell=True, cwd=tmp_path, check=True)
+    if case == "redetected":
+        (tmp_path / tif).write_text("tif again", encoding="utf-8")
+        (tmp_path / qc).write_text('{"again": 1}', encoding="utf-8")
+    elif case == "corrupt":
+        (tmp_path / "images/a.tar.gz").write_text("broken", encoding="utf-8")
+    elif case == "missing_output":
+        (tmp_path / tif).unlink()
+    stubs = 'set -euo pipefail\nlog() { echo "$*"; }\nok() { echo "OK $*"; }\nfail() { echo "FAIL $*"; exit 1; }\n'
+    env = {**os.environ, "LANGUAGE": "ko", "LANG": "ko_KR.UTF-8"}
+    env.pop("LC_ALL", None)
+    run = subprocess.run(["bash", "-c", stubs + step], cwd=tmp_path, capture_output=True, text=True, env=env)
+    assert (run.returncode == 0) is passes, run.stdout + run.stderr
+    assert text in run.stdout, run.stdout

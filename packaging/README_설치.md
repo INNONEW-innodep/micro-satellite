@@ -212,7 +212,7 @@ GPU 실행이 실패해도 CPU 로 자동 재시도). 잡의 `warnings`·`gpu_fa
   (`./backend/data:/app/backend/data:z`, `./data:/app/data:ro,z` — `watercast` 서비스 2줄, `pipeline-ui` 서비스 1줄).
   compose 파일은 체크섬 검사에서 제외라 `./install.sh` 를 다시 돌려도 된다.
   호스트 실탐지(`detect_scene.sh`)의 `docker run` 마운트에는 `:z` 가 없으니 그때도 막히면 `chcon -Rt container_file_t data backend/data`.
-- **체크섬 불일치**: 전송이 깨진 것. 다시 받는다.
+- **체크섬 불일치**: 전송이 깨진 것. 다시 받는다. 묶음에 든 날짜를 다시 탐지해 바뀐 탐지 산출(`data/wbms_runs`)은 불일치로 보지 않는다("탐지 산출 N개는 … 그대로 둠" 으로 알린다).
 - **수위 전망이 2025-01 부터 나온다(`as_of_clamped: true`)**: 수위 자료가 묶음에 든 2024-12-31 에서 멈춰 있다. `python3 app/current/scripts/refresh_feeds.py` 로 어제까지 채운다(4-2절).
 - **수집 잡이 `failed` 에 `error_kind: "no_outbound"`**: 컨테이너가 바깥(WAMIS·기상청)에 닿지 못하는 서버다. 설정을 바꾸지 말고 호스트에서 갱신 도구를 돌린다. `GET /api/v1/feeds/outbound` 로 확인한다.
 - **갱신 도구가 `기준면이 바뀐 것으로 보입니다`**: 그 지점의 WAMIS 영점표고가 설정과 달라졌다. 전망이 단차만큼 어긋나므로 이노뎁에 알린다(`자료_갱신_안내.md` 7절).

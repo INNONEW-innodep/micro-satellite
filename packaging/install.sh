@@ -33,9 +33,14 @@ ok "docker $(docker --version | awk '{print $3}' | tr -d ,) · $(docker compose 
 log "2/7 패키지 무결성 확인 (SHA256SUMS)"
 if [ -f SHA256SUMS ]; then
   # 운영 중 손대는 파일(docker-compose*.yml — SELinux :z 등, .env)은 바뀌어도 통과시키고, 나머지 불일치만 실패
-  bad=$(sha256sum -c SHA256SUMS 2>/dev/null | grep -v ': OK$' | grep -v '^\./docker-compose' || true)
+  # LC_ALL=C: 한국어 메시지 로캘에서는 sha256sum 이 OK/FAILED 를 '성공'/'실패' 로 찍어 모든 파일이 불일치로 보인다
+  diffs=$(LC_ALL=C sha256sum -c SHA256SUMS 2>/dev/null | grep -v ': OK$' | grep -v '^\./docker-compose' || true)
+  # 탐지 산출(data/wbms_runs)은 묶음에 든 날짜를 다시 탐지하면 내용이 바뀐다(설치 뒤 재실행, 옛 판 자료를 가져온 판 올리기).
+  # 내용이 다른 것은 손상으로 보지 않고 알리기만 한다. 파일이 없는 경우(FAILED open or read)는 그대로 실패
+  redone=$(printf '%s\n' "$diffs" | grep -c '^\./data/wbms_runs/.*: FAILED$' || true)
+  bad=$(printf '%s\n' "$diffs" | grep -v '^\./data/wbms_runs/.*: FAILED$' | grep -v '^$' || true)
   if [ -n "$bad" ]; then printf '%s\n' "$bad" >&2; fail "체크섬 불일치 — 전송 중 손상됐을 수 있습니다 (위 목록). 다시 받으세요"; fi
-  ok "체크섬 일치"
+  if [ "$redone" -gt 0 ]; then ok "체크섬 일치 (탐지 산출 ${redone}개는 설치 뒤 다시 탐지한 것이라 그대로 둠)"; else ok "체크섬 일치"; fi
 else
   log "  SHA256SUMS 없음 — 건너뜀"
 fi
