@@ -59,6 +59,21 @@ def _same_tree(left: Path, right: Path) -> bool:
     return all(_same_tree(left / sub, right / sub) for sub in cmp.common_dirs)
 
 
+def _copy_missing_tree(source: Path, dest: Path) -> int:
+    """`source` 아래 파일 중 `dest` 에 없는 것만 복사한다(이미 있는 파일은 건드리지 않는다). 복사한 파일 수를 돌려준다."""
+
+    copied = 0
+    for path in sorted(source.rglob("*")):
+        out = dest / path.relative_to(source)
+        if path.is_dir():
+            out.mkdir(parents=True, exist_ok=True)
+        elif path.is_file() and not out.exists():
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, out)
+            copied += 1
+    return copied
+
+
 class RegionError(ValueError):
     """잘못된 지역·지점 입력."""
 
@@ -996,13 +1011,26 @@ class RegionRegistry:
             return manifest
 
     def satellite_write_dir(self, region_id: str) -> Path:
-        """새 장면 자산을 쓸 `satellite/` 디렉터리 — 내장 지역이면 사용자 사본(기존 자산 복사 포함)."""
+        """새 장면 자산을 쓸 `satellite/` 디렉터리 — 내장 지역이면 사용자 사본(기존 자산 복사 포함).
+
+        사용자 사본은 수위 자료 올리기·수집·재학습만으로도 생기고, 그때는 `satellite/` 가 따라오지 않는다. 그 상태에서
+        첫 장면을 등록하면 새 장면 하나만 적힌 `scenes.json`·`levels.json` 이 내장 장면과 위성 수위를 가렸다(2026-12-04,
+        자료 갱신 뒤 첫 장면 제출에서 발견). 그래서 사본이 먼저 생겨 있어도 `scenes.json` 이 아직 없으면 내장 자산을
+        채운다 — 사본에 이미 있는 파일은 덮어쓰지 않는다.
+        """
 
         record = self.get(region_id)
         target = self._materialize_user_copy(record)
         dest = target / "satellite"
-        if record.origin == "builtin" and record.satellite_dir.is_dir() and not dest.is_dir():
-            shutil.copytree(record.satellite_dir, dest)
+        builtin_root = record.path if record.origin == "builtin" else record.builtin_path
+        source = builtin_root / "satellite" if builtin_root is not None else None
+        if (
+            source is not None
+            and source.is_dir()
+            and source.resolve() != dest.resolve()
+            and not (dest / "scenes.json").is_file()
+        ):
+            _copy_missing_tree(source, dest)
         dest.mkdir(parents=True, exist_ok=True)
         return dest
 

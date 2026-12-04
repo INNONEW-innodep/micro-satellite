@@ -798,3 +798,86 @@ def test_runner_output_dirs_are_world_writable(tmp_path: Path) -> None:
     out = _runner_writable(tmp_path / "fusion" / "wlwa" / "iceye" / "gupo")
     assert out.is_dir() and stat.S_IMODE(out.stat().st_mode) == 0o777
     assert stat.S_IMODE((tmp_path / "fusion" / "wlwa").stat().st_mode) == 0o777
+
+
+# ── (k) 사용자 사본이 먼저 생긴 지역에 첫 장면을 올려도 내장 장면·위성 수위가 남는다 ─────────────
+
+
+def _post_planet_scene(client: TestClient, tmp_path: Path, day: str) -> dict:
+    response = client.post(
+        "/api/v1/scenes",
+        data={"region_id": REGION_ID, "sensor": "planet", "image_date": day},
+        files={
+            "pre_file": ("pre.tif", _geotiff_bytes(tmp_path, f"pre_{day}.tif"), "image/tiff"),
+            "mask_file": ("mask.tif", _geotiff_bytes(tmp_path, f"mask_{day}.tif", mask=True), "image/tiff"),
+        },
+    )
+    assert response.status_code == 202, response.text
+    payload = _wait(client, f"{day}_PlanetScope")
+    assert payload["status"] == "done", payload
+    return payload
+
+
+def test_first_scene_after_user_copy_keeps_builtin_scenes_and_levels(tmp_path: Path) -> None:
+    """자료 갱신(수위 올리기·수집·재학습)으로 사용자 사본이 먼저 생긴 설치에서 첫 장면을 올리는 순서.
+
+    사본에는 `satellite/` 가 없으므로 내장 장면을 채우지 않으면 새 장면 하나만 남는다(2026-12-04 서버 시험에서 부산 장면
+    8개가 1개로, 위성 수위 30건이 4건으로 줄었다).
+    """
+    import shutil
+
+    client, _runner, _settings, _wbms = _app(tmp_path)
+    _post_planet_scene(client, tmp_path, "20200301")
+    builtin_sat = tmp_path / "builtin" / REGION_ID / "satellite"
+    user_region = tmp_path / "user" / REGION_ID
+    # 첫 장면이 적힌 satellite/ 를 내장 자리로 옮겨 '장면이 딸린 내장 지역'을 만들고, 사용자 사본은 satellite/ 없이 다시 만든다
+    shutil.rmtree(builtin_sat)
+    shutil.move(str(user_region / "satellite"), str(builtin_sat))
+    shutil.rmtree(user_region)
+    client.app.state.regions.artifacts_write_dir(REGION_ID)
+    assert (user_region / "region.json").is_file() and not (user_region / "satellite").exists()
+    before = client.get(f"/api/v1/regions/{REGION_ID}/satellite/scenes").json()
+    assert [s["scene_id"] for s in before["scenes"]] == ["20200301_PlanetScope"]
+    builtin_levels = client.get(f"/api/v1/regions/{REGION_ID}/satellite/levels").json()["records"]
+    assert builtin_levels
+
+    payload = _post_planet_scene(client, tmp_path, "20200302")
+    assert "기존 공통 격자 재사용" in _steps(payload)["register"]["detail"]
+    after = client.get(f"/api/v1/regions/{REGION_ID}/satellite/scenes").json()
+    assert [s["scene_id"] for s in after["scenes"]] == ["20200301_PlanetScope", "20200302_PlanetScope"]
+    assert after["n_with_masks"] == 2
+    frames = {s["scene_id"]: s["frame"]["bounds_epsg32652"] for s in after["scenes"]}
+    assert frames["20200301_PlanetScope"] == frames["20200302_PlanetScope"]
+    for scene in after["scenes"]:
+        assert client.get(scene["image_urls"]["input"]).status_code == 200
+    levels = client.get(f"/api/v1/regions/{REGION_ID}/satellite/levels").json()["records"]
+    kept = {(r["date"], r["loc_id"], r["satellite"]) for r in levels}
+    assert {(r["date"], r["loc_id"], r["satellite"]) for r in builtin_levels} <= kept
+    series = client.get(f"/api/v1/regions/{REGION_ID}/satellite/area-series").json()
+    assert series["sensors"]["PlanetScope"]["n_scenes"] == 2
+    # 내장 원본은 그대로다
+    builtin_scenes = json.loads((builtin_sat / "scenes.json").read_text(encoding="utf-8"))["scenes"]
+    assert [s["scene_id"] for s in builtin_scenes] == ["20200301_PlanetScope"]
+
+
+def test_satellite_write_dir_fills_missing_builtin_files_without_overwriting(tmp_path: Path) -> None:
+    """사본에 이미 있는 파일은 두고 없는 내장 자산만 채운다. scenes.json 이 생긴 뒤에는 다시 채우지 않는다."""
+    client, _runner, _settings, _wbms = _app(tmp_path)
+    registry = client.app.state.regions
+    builtin_sat = tmp_path / "builtin" / REGION_ID / "satellite"
+    (builtin_sat / "masks" / "ICEYE").mkdir(parents=True)
+    (builtin_sat / "masks" / "ICEYE" / "a.png").write_bytes(b"builtin-mask")
+    (builtin_sat / "scenes.json").write_text(json.dumps({"scenes": []}), encoding="utf-8")
+    registry.artifacts_write_dir(REGION_ID)
+    user_sat = tmp_path / "user" / REGION_ID / "satellite"
+    user_sat.mkdir()
+    (user_sat / "levels.json").write_text('{"records": []}', encoding="utf-8")
+
+    assert registry.satellite_write_dir(REGION_ID) == user_sat
+    assert (user_sat / "levels.json").read_text(encoding="utf-8") == '{"records": []}'
+    assert (user_sat / "masks" / "ICEYE" / "a.png").read_bytes() == b"builtin-mask"
+    assert (user_sat / "scenes.json").is_file()
+
+    (builtin_sat / "later.txt").write_text("x", encoding="utf-8")
+    registry.satellite_write_dir(REGION_ID)
+    assert not (user_sat / "later.txt").exists()
