@@ -24,7 +24,7 @@ import re
 import shutil
 import threading
 import time
-from collections.abc import Collection, Callable
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import date as Date
 from datetime import datetime, timezone
@@ -182,6 +182,32 @@ def generate_mask3_from_pre(pre_tif: Path, target: Path) -> Path:
 
 _AREA_BUILDER: Any = None
 _AREA_BUILDER_LOCK = threading.Lock()
+
+
+LEVEL_RAW_TOLERANCE_M = 5e-4  # ③ 원 수위가 이 안에서 같으면 같은 산출로 본다(기록은 소수 넷째 자리)
+
+
+def inherit_level_correction(new: dict[str, Any], old: Mapping[str, Any] | None) -> bool:
+    """같은 (날짜·위치·위성)의 기존 기록에 ④ 보정 수위가 있고 ③ 원 수위가 그대로면 새 기록이 보정값을 이어받는다.
+
+    이미 납품된 장면을 파이프라인에 다시 넣으면 ③ 은 같은 원 수위를 내는데, 기록을 통째로 바꾸면 수위계 기준 보정값이
+    사라져 그 날짜가 수위계 대조에서 빠졌다(2026-12-04 서버 시험). 원 수위가 달라졌으면 옛 보정값은 맞지 않으므로 잇지 않는다.
+    """
+
+    if old is None or new.get("corrected_water_level_m") is not None or old.get("corrected_water_level_m") is None:
+        return False
+    try:
+        same = abs(float(new["water_level_m"]) - float(old["water_level_m"])) <= LEVEL_RAW_TOLERANCE_M
+    except (KeyError, TypeError, ValueError):
+        return False
+    if not same:
+        return False
+    new["corrected_water_level_m"] = old["corrected_water_level_m"]
+    new["offset_m"] = old.get("offset_m")
+    new["correction_mode"] = "inherited"
+    new["correction_inherited_from"] = old.get("correction_inherited_from") or old.get("source")
+    new["correction_note"] = "③ 원 수위가 기존 기록과 같아 ④ 보정값을 이어받음(장면 파이프라인 재처리)"
+    return True
 
 
 def load_area_builder() -> Any:
@@ -941,7 +967,10 @@ class ScenePipelineRunner:
         }
 
     def _merge_levels(self, record: dict[str, Any], new_records: list[dict[str, Any]]) -> Path:
-        """지역 사용자 사본의 satellite/levels.json 에 병합 — 같은 (date, loc_id, satellite) 는 교체, 나머지는 유지."""
+        """지역 사용자 사본의 satellite/levels.json 에 병합 — 같은 (date, loc_id, satellite) 는 교체, 나머지는 유지.
+
+        교체되는 기록에 ④ 보정 수위가 있고 ③ 원 수위가 그대로면 보정값을 새 기록이 이어받는다(`inherit_level_correction`).
+        """
 
         region_id = record["region_id"]
         sat_dir = self.services.regions.satellite_write_dir(region_id)
@@ -955,6 +984,9 @@ class ScenePipelineRunner:
         def key(item: dict[str, Any]) -> tuple[str, str, str]:
             return (iso_date(str(item.get("date") or "")), str(item.get("loc_id") or "").lower(), str(item.get("satellite") or "").lower())
 
+        previous = {key(item): item for item in payload["records"] if isinstance(item, dict)}
+        for item in new_records:
+            inherit_level_correction(item, previous.get(key(item)))
         replaced = {key(item) for item in new_records}
         kept = [item for item in payload["records"] if isinstance(item, dict) and key(item) not in replaced]
         merged = kept + [dict(item) for item in new_records]

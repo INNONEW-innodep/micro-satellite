@@ -881,3 +881,45 @@ def test_satellite_write_dir_fills_missing_builtin_files_without_overwriting(tmp
     (builtin_sat / "later.txt").write_text("x", encoding="utf-8")
     registry.satellite_write_dir(REGION_ID)
     assert not (user_sat / "later.txt").exists()
+
+
+# ── (l) 이미 보정 수위가 있는 날짜를 다시 넣어도 ③ 원 수위가 같으면 ④ 보정값이 남는다 ─────────────
+
+
+def _rerun_builtin_level_date(tmp_path: Path, wlwa_level: float) -> dict:
+    """토이 내장 기록(2023-06-01·gupo·ICEYE, 원 수위 0.1 m → 보정 2.30 m)의 날짜를 파이프라인에 다시 넣고 그 기록을 돌려준다."""
+    runner = GeoFakeRunner(tmp_path)
+    runner.wlwa_level = wlwa_level
+    client, _runner, _settings, wbms_settings = _app(tmp_path, runner=runner)
+    _seed_iceye_dem(wbms_settings, "20230601")
+    response = client.post(
+        "/api/v1/scenes",
+        data={"region_id": REGION_ID, "sensor": "iceye", "image_date": "2023-06-01"},
+        files={"pre_file": ("pre.tif", _geotiff_bytes(tmp_path, "pre.tif"), "image/tiff")},
+    )
+    assert response.status_code == 202, response.text
+    payload = _wait(client, "20230601_ICEYE")
+    assert payload["status"] == "done" and _steps(payload)["levels"]["status"] == "done", payload
+    records = client.get(f"/api/v1/regions/{REGION_ID}/satellite/levels?start=2023-06-01&end=2023-06-01").json()["records"]
+    by_loc = {r["loc_id"]: r for r in records if r["satellite"] == "ICEYE"}
+    assert set(by_loc) == {"jeongcheon", "hupo", "gimhae", "gupo"}
+    scene_levels = json.loads((tmp_path / payload["outputs"]["folder"] / "levels.json").read_text(encoding="utf-8"))["records"]
+    folder_gupo = next(r for r in scene_levels if r["loc_id"] == "gupo")
+    assert folder_gupo["corrected_water_level_m"] == by_loc["gupo"]["corrected_water_level_m"]
+    return by_loc
+
+
+def test_reprocessed_scene_keeps_correction_when_raw_level_is_unchanged(tmp_path: Path) -> None:
+    by_loc = _rerun_builtin_level_date(tmp_path, 0.1)
+    gupo = by_loc["gupo"]
+    assert gupo["water_level_m"] == pytest.approx(0.1) and gupo["corrected_water_level_m"] == pytest.approx(2.30)
+    assert gupo["correction_mode"] == "inherited" and "이어받음" in gupo["correction_note"] and gupo["pipeline_id"]
+    # 기존 기록이 없던 위치는 원 수위만 남는다
+    assert by_loc["hupo"]["corrected_water_level_m"] is None and by_loc["hupo"]["correction_mode"] == "none"
+
+
+def test_reprocessed_scene_drops_correction_when_raw_level_changed(tmp_path: Path) -> None:
+    by_loc = _rerun_builtin_level_date(tmp_path, 0.42)
+    gupo = by_loc["gupo"]
+    assert gupo["water_level_m"] == pytest.approx(0.42) and gupo["corrected_water_level_m"] is None
+    assert gupo["correction_mode"] == "none" and "미적용" in gupo["correction_note"]
