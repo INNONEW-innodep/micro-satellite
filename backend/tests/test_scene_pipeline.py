@@ -923,3 +923,35 @@ def test_reprocessed_scene_drops_correction_when_raw_level_changed(tmp_path: Pat
     gupo = by_loc["gupo"]
     assert gupo["water_level_m"] == pytest.approx(0.42) and gupo["corrected_water_level_m"] is None
     assert gupo["correction_mode"] == "none" and "미적용" in gupo["correction_note"]
+
+
+def test_next_scene_restores_corrections_lost_by_an_earlier_reprocess(tmp_path: Path) -> None:
+    """보정값을 잇지 않던 판으로 재처리해 원 수위만 남은 사본 — 다른 날짜 장면을 넣으면 내장 기록의 보정값이 되돌아온다."""
+    runner = GeoFakeRunner(tmp_path)
+    runner.wlwa_level = 0.1
+    client, _runner, _settings, wbms_settings = _app(tmp_path, runner=runner)
+    user_sat = client.app.state.regions.satellite_write_dir(REGION_ID)
+    levels_path = user_sat / "levels.json"
+    doc = json.loads(levels_path.read_text(encoding="utf-8"))
+    target = next(r for r in doc["records"] if (r["date"], r["loc_id"], r["satellite"]) == ("2023-06-01", "gupo", "ICEYE"))
+    assert target["corrected_water_level_m"] == pytest.approx(2.30)
+    target.update(corrected_water_level_m=None, offset_m=None, correction_mode="none")
+    levels_path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    lost = client.get(f"/api/v1/regions/{REGION_ID}/satellite/levels?start=2023-06-01&end=2023-06-01").json()["records"]
+    assert next(r for r in lost if r["loc_id"] == "gupo")["corrected_water_level_m"] is None
+
+    _seed_iceye_dem(wbms_settings, "20230602")
+    response = client.post(
+        "/api/v1/scenes",
+        data={"region_id": REGION_ID, "sensor": "iceye", "image_date": "2023-06-02"},
+        files={"pre_file": ("pre.tif", _geotiff_bytes(tmp_path, "pre.tif"), "image/tiff")},
+    )
+    assert response.status_code == 202, response.text
+    payload = _wait(client, "20230602_ICEYE")
+    assert payload["status"] == "done" and _steps(payload)["levels"]["status"] == "done", payload
+    records = client.get(f"/api/v1/regions/{REGION_ID}/satellite/levels?start=2023-06-01&end=2023-06-02").json()["records"]
+    healed = next(r for r in records if (r["date"], r["loc_id"]) == ("2023-06-01", "gupo"))
+    assert healed["corrected_water_level_m"] == pytest.approx(2.30) and healed["correction_mode"] == "inherited"
+    # 새 날짜는 내장 기록이 없으므로 원 수위만 남는다
+    fresh = next(r for r in records if (r["date"], r["loc_id"]) == ("2023-06-02", "gupo"))
+    assert fresh["corrected_water_level_m"] is None and fresh["correction_mode"] == "none"

@@ -970,6 +970,8 @@ class ScenePipelineRunner:
         """지역 사용자 사본의 satellite/levels.json 에 병합 — 같은 (date, loc_id, satellite) 는 교체, 나머지는 유지.
 
         교체되는 기록에 ④ 보정 수위가 있고 ③ 원 수위가 그대로면 보정값을 새 기록이 이어받는다(`inherit_level_correction`).
+        사본 기록에 보정값이 없으면 내장 자산의 같은 기록에서 잇는다 — 이 규칙이 없던 판으로 재처리해 보정값이 빠진
+        사본도 다음 장면을 넣을 때 함께 되돌아온다(바뀌지 않는 기록 포함).
         """
 
         region_id = record["region_id"]
@@ -985,10 +987,14 @@ class ScenePipelineRunner:
             return (iso_date(str(item.get("date") or "")), str(item.get("loc_id") or "").lower(), str(item.get("satellite") or "").lower())
 
         previous = {key(item): item for item in payload["records"] if isinstance(item, dict)}
+        packaged = {key(item): item for item in self._packaged_level_records(region_id, path)}
         for item in new_records:
-            inherit_level_correction(item, previous.get(key(item)))
+            if not inherit_level_correction(item, previous.get(key(item))):
+                inherit_level_correction(item, packaged.get(key(item)))
         replaced = {key(item) for item in new_records}
         kept = [item for item in payload["records"] if isinstance(item, dict) and key(item) not in replaced]
+        for item in kept:
+            inherit_level_correction(item, packaged.get(key(item)))
         merged = kept + [dict(item) for item in new_records]
         merged.sort(key=lambda item: (iso_date(str(item.get("date") or "")), str(item.get("loc_id") or ""), str(item.get("satellite") or "")))
         payload["records"] = merged
@@ -998,6 +1004,19 @@ class ScenePipelineRunner:
             record["internal"]["levels_file"] = str(path)
             self.save(record)
         return path
+
+    def _packaged_level_records(self, region_id: str, user_path: Path) -> list[dict[str, Any]]:
+        """내장 지역 자산의 satellite/levels.json 기록. 내장본이 없거나 지금 쓰는 파일이 곧 내장본이면 빈 목록."""
+
+        region = self.services.regions.get(region_id)
+        root = region.path if region.origin == "builtin" else region.builtin_path
+        if root is None:
+            return []
+        source = Path(root) / "satellite" / "levels.json"
+        if not source.is_file() or source.resolve() == Path(user_path).resolve():
+            return []
+        records = self._read_json(source).get("records")
+        return [item for item in records if isinstance(item, dict)] if isinstance(records, list) else []
 
     # ── 5. predict ──────────────────────────────────────────────────────────
     def step_predict(self, record: dict[str, Any]) -> str:
