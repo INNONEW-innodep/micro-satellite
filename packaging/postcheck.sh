@@ -62,6 +62,8 @@ case ",${COMPOSE_PROFILES:-}," in *,demo,*) req "컨테이너 $NAME-pipeline hea
 req "컨테이너가 쓰는 이미지 = $IMAGE" sh_all "i=\$(docker inspect -f '{{.Config.Image}}' '$NAME'); echo \"\$i\"; [ \"\$i\" = '$IMAGE' ]"
 req "API 포트 $API_PORT 응답" sh_all "curl -fsS --max-time 5 '$API/api/v1/health' >/dev/null && echo listening"
 req "업무 UI 포트 $UI_PORT 응답" sh_all "curl -fsS --max-time 8 -o /dev/null -w '%{http_code}' 'http://127.0.0.1:$UI_PORT/' | grep -q 200 && echo 200"
+# 판을 올리며 옛 .env 를 그대로 가져오면 HOST_ROOT 에 옛 폴더가 남아 탐지 잡이 옛 폴더를 마운트한다(현장_배포_절차.md 3-2절)
+opt "탐지 잡이 쓰는 호스트 경로(HOST_ROOT) = 이 디렉터리 (다르면 .env 의 HOST_ROOT 를 비우고 ./start.sh)" sh_all "r=\$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' '$NAME' | sed -n 's/^BACKEND_HOST_ROOT=//p'); echo \"\$r\"; [ \"\$(readlink -f \"\$r\")\" = \"\$(readlink -f '$HERE')\" ]"
 opt "컨테이너 → 호스트 docker 소켓 (탐지 잡이 wbms 컨테이너를 띄우는 길)" sh_all "docker exec '$NAME' docker version --format 'server {{.Server.Version}}'"
 # 탐지 엔진 — 전체 패키지(images/wbms-*.tar.gz 또는 모델 디렉터리가 있음)에서는 필수, lite 묶음에서는 선택
 if ls images/wbms-*.tar.gz >/dev/null 2>&1 || [ -d data/incoming/handover/03_model ]; then

@@ -61,6 +61,12 @@ def test_release_layout_runtime_image_plus_app_bundle() -> None:
     # 2026-12-04: 다른 모듈용 API 명세도 묶음에 넣는다(원본이 있어야 빌드가 된다)
     assert '"$OUT/연동_API_안내.md"' in build and (ROOT / "docs/liaison/3세부_연동_API_안내_2026-12-04.md").exists()
     assert "연동_API_안내.md" in (PKG / "README_설치.md").read_text(encoding="utf-8") and "연동_API_안내.md" in (PKG / "패키지_안내.md").read_text(encoding="utf-8")
+    # 2026-12-04: 옛 판이 돌고 있는 서버의 판 올리기 절차(설정·운영 자료를 가져오고 옛 폴더는 남긴다)와 HOST_ROOT 점검
+    field = (PKG / "현장_배포_절차.md").read_text(encoding="utf-8")
+    for key in ("## 3-2.", 'cp "$OLD/.env" .env', "HOST_ROOT=|", './stop.sh', 'cp -a  "$OLD/backend/data/." backend/data/', 'cp -au "$OLD/data/." data/', "--print-cron", "되돌리기"):
+        assert key in field, key
+    assert "3-2절" in (PKG / "배포_실행순서.md").read_text(encoding="utf-8") and "3-2절" in (PKG / "README_설치.md").read_text(encoding="utf-8")
+    assert "BACKEND_HOST_ROOT=" in (PKG / "postcheck.sh").read_text(encoding="utf-8")
     # 2026-10-26: 탐지 엔진(wbms 이미지·모델·입력 영상·보조자료)은 기본 포함 — 1세부 연동 패키지는 하나다. --lite 만 예외
     assert "WITH_WBMS=1; BUILD=1" in build and "--lite" in build and "wbms-0.13.tar.gz" in build and "-detect.tar.gz" not in build
     install = (PKG / "install.sh").read_text(encoding="utf-8")
