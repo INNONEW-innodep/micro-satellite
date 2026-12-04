@@ -110,6 +110,7 @@ cat <<MSG
   데모 UI    http://<이 서버>:${PIPE_PORT}/   (COMPOSE_PROFILES=demo 일 때)
   배포 후 확인  ./postcheck.sh     상태 ./status.sh     중지 ./stop.sh     재기동 ./start.sh
   앱 교체    ./update_app.sh app/watercast-app-<새 build>.tar.gz   (이미지는 그대로)
+  자료 갱신  python3 app/current/scripts/refresh_feeds.py   (수위·기상을 어제까지 — 묶음 자료는 2024-12-31 까지. 매일 cron 은 --print-cron, 설명은 자료_갱신_안내.md)
   연계 값    .env 의 BACKEND_LIAISON_* 를 채우고 ./start.sh
   로그       $LOG_FILE
 MSG

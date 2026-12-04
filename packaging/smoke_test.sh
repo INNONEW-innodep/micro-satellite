@@ -14,7 +14,8 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/wc_smoke.XXXXXX"); trap 'rm -rf "$TMP"' EXIT
 log "스모크 테스트: $API"
 check "1. health status=ok" sh_all "curl -fsS '$API/api/v1/health' | grep -Eq '\"status\": *\"ok\"'"
 check "2. 지역 목록에 nakdong_busan" sh_all "curl -fsS '$API/api/v1/regions' | grep -q nakdong_busan"
-check "3. 위성 장면 8개" sh_all "curl -fsS '$API/api/v1/regions/nakdong_busan/satellite/scenes' | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d[\"n_scenes\"]==8, d[\"n_scenes\"]'"
+# 묶음 장면은 8개다. 설치 뒤 파이프라인으로 넣은 장면이 같은 목록에 더해지므로 "8개 이상"으로 본다.
+check "3. 위성 장면 8개 이상 (묶음 8개 + 설치 뒤 넣은 장면)" sh_all "curl -fsS '$API/api/v1/regions/nakdong_busan/satellite/scenes' | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d[\"n_scenes\"]>=8, d[\"n_scenes\"]'"
 check "4. 장면 마스크 GeoTIFF 다운로드 (image/tiff, >1 MB)" sh_all "
   curl -fsS -o '$TMP/mask.tif' -w '%{content_type} %{size_download}' '$API/api/v1/regions/nakdong_busan/satellite/scenes/20200302_ICEYE/mask' | python3 -c 'import sys; ct,sz=sys.stdin.read().split(); assert ct.startswith(\"image/tiff\") and int(sz)>1_000_000, (ct,sz)'
   head -c 4 '$TMP/mask.tif' | grep -q 'II' "

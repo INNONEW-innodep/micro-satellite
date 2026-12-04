@@ -2,6 +2,7 @@
 
 이 묶음은 2세부 서비스 전체 — **플랫폼 런타임 이미지 + 앱 바이너리(코드 묶음) + 수체 탐지 엔진(wbms 이미지·모델·보조자료) + 데이터 + 스크립트**다. 소스를 빌드하지 않는다. 1세부가 새 위성 영상을 보내면 탐지 → 면적 → 수위 → 예측까지 이 묶음 하나로 돈다.
 설치는 `./install.sh` 한 번이고, 끝나면 스모크 테스트 18개가 자동으로 돈다. 배포 담당자용 명령 순서는 `배포_실행순서.md`.
+설치 뒤 수위·기상 자료를 어제까지 채우고 매일 갱신하는 방법은 4-2절과 `자료_갱신_안내.md`.
 
 - `images/watercast-runtime-<버전>.tar.gz` — 플랫폼 런타임 이미지(python 3.11 + 의존성 + docker CLI). **앱 코드가 없다.** 의존성이 바뀔 때만 교체.
 - `images/wbms-0.13.tar.gz` — 수체 탐지 엔진 이미지(11 GB) + `data/incoming/handover/{03_model,05_l1_pre,06_aux}`(모델 가중치·전처리 입력 영상·보조자료). `install.sh` 가 자동 적재한다. 탐지 재빌드본을 받으면 이미지만 교체.
@@ -49,7 +50,7 @@ cd watercast-<버전>-<날짜>
 |---|---|---|
 | `WATERCAST_API_PORT` · `WATERCAST_UI_PORT` · `WATERCAST_PIPE_PORT` | 18000 · 8501 · 8502 | 호스트 포트 |
 | `COMPOSE_PROFILES` | `demo` | 데모 UI 까지 띄움. 비우면 API·업무 UI 만 |
-| `KMA_API_KEY` | 비움 | **선택.** 기상청 공공데이터포털 일반 인증키 — 과거 관측(ASOS)·단기예보를 새로 받을 때만. 없어도 예측·탐지·화면 전부 동작. 우리 API 자체는 인증이 없다 |
+| `KMA_API_KEY` | 비움 | **선택.** 기상청 공공데이터포털 일반 인증키 — 과거 관측(ASOS)·단기예보를 새로 받을 때만. 없어도 예측·탐지·화면 전부 동작. 우리 API 자체는 인증이 없다. 자료 갱신 도구(4-2절)도 이 값을 읽어 기상 자료를 받는다. 비어 있으면 수위만 갱신된다 |
 | `WATERCAST_NAME` | watercast | 컨테이너 이름 접두. 같은 서버에 두 벌 띄울 때 바꾼다 |
 | `BACKEND_LIAISON_LOG_URL` | 비움 | 통합 플랫폼 알고리즘 로그 API. 비면 전송 안 함 |
 | `BACKEND_LIAISON_SYSTEM_CODE` · `BACKEND_LIAISON_ALGM_ID` | SC000000 · AG000000 | 수체탐지 코드. 통합 측 배정값으로 교체 |
@@ -71,8 +72,9 @@ cd watercast-<버전>-<날짜>
 | `./stop.sh` | 중지(데모 컨테이너 포함). 이미지·데이터는 남는다 |
 | `./smoke_test.sh` | 설치 확인 18개 다시 실행 |
 | `./gpu_check.sh [--quick]` | **GPU 점검** — 호스트 드라이버 → nvidia-container-toolkit → 탐지 이미지 안 GPU → TensorFlow 인식 → 합성곱 실험 순으로 보고 `WBMS_GPU` 권장값을 낸다(새 세대 GPU 대비). 로그 `logs/gpu_check_*.log` |
-| `./postcheck.sh [--quick]` | **배포 후 확인** — 환경·설정·컨테이너·API·스모크를 점검하고 `logs/postcheck_<시각>.txt` 보고서. 실패 시 컨테이너 로그를 붙인다 |
+| `./postcheck.sh [--quick]` | **배포 후 확인** — 환경·설정·컨테이너·API·스모크·자료 최신 상태를 점검하고 `logs/postcheck_<시각>.txt` 보고서. 실패 시 컨테이너 로그를 붙인다 |
 | `./update_app.sh app/<앱 묶음>.tar.gz` | **앱 바이너리 교체** — 이미지는 그대로, 코드만 교체 → 재기동 → 헬스 → 스모크. `--rollback` 으로 직전 build 복귀 |
+| `python3 app/current/scripts/refresh_feeds.py [--check] [--dry-run] [--print-cron]` | **자료 갱신** — 호스트에서 수위·기상 자료를 어제까지 받아 올리고 `level_forecast.json` 을 다시 만든다(4-2절). 매일 cron 으로 돌린다 |
 | `./uninstall.sh [--images] [--wbms-image] [--data]` | 제거. `--wbms-image` 는 탐지 엔진 11 GB 이미지(다른 작업과 공유될 수 있어 따로 지정). `--data` 는 잡 상태·규약 산출물·사용자 지역을 지운다 |
 | `WITH_SMSS_NET=1 ./start.sh` | 3세부 공유 네트워크에 붙여 기동(1회). 계속 붙여 두려면 `.env` 에 `WITH_SMSS_NET=1` 을 적는다 — 환경변수로만 주면 다음 `./start.sh` 때 오버레이 없이 재생성된다. 네트워크(`docker network create smss-net`)가 먼저 있어야 한다 |
 
@@ -98,6 +100,28 @@ cd watercast-<버전>-<날짜>
 결과는 장면마다 `backend/data/scenes/<지역>/<장면>/` 폴더 하나에 모인다(규약 파일 `PT000003_*.tif`,
 물 영역 원본, 미리보기, 면적·수위·예측 JSON, 상태 기록).
 
+## 4-2. 자료 갱신 — 수위·기상 자료를 어제까지 (2026-12-04)
+
+묶음에 든 수위계·기상 자료는 2024-12-31 까지다. 그대로 두면 수위 전망이 요청한 날이 아니라 2024-12-31 에서 출발한다(응답 `as_of_clamped: true`).
+**호스트에서** 아래를 돌리면 WAMIS 수위와 기상청 관측을 어제까지 받아 설치본에 올리고, 장면 폴더의 `level_forecast.json` 까지 다시 만든다.
+
+```bash
+python3 app/current/scripts/refresh_feeds.py              # 수위·기상을 어제까지 채우고 장면 전망 파일을 다시 만든다
+python3 app/current/scripts/refresh_feeds.py --check      # 받지 않고 상태만: 지역별 수위·기상 끝 날짜, 뒤처진 지점, 다시 만들 장면 수
+python3 app/current/scripts/refresh_feeds.py --print-cron # 매일 돌릴 crontab 두 줄을 이 설치 경로로 찍어 준다
+```
+
+- **호스트에서 받는 이유**: 서버에 따라 docker bridge 네트워크의 컨테이너가 바깥으로 나가지 못한다. 그런 서버에서는 컨테이너 안 수집 API 가
+  `error_kind: "no_outbound"` 와 안내문을 남기고 바로 끝난다. 호스트 도구는 python3 표준 라이브러리만 쓰고 compose·포트·네트워크 설정을 건드리지 않는다.
+- **기상 자료**는 `.env` 의 `KMA_API_KEY` 가 있을 때만 받는다. 없으면 수위만 갱신하고, 기상을 쓰는 모델은 서버가 기상을 쓰지 않는
+  검증 차순위 모델로 대체한다(응답 `fallback.reasons` 에 `weather_stale`).
+- **기준면**: 구포대교처럼 수위표 기준면이 바뀐 지점은 `regions/<지역>/gauge/datum.json` 설정에 따라 읽을 때 보정한다.
+  응답 `level_reference` 가 값의 기준과 EL.m 환산값을 알려 준다.
+- **자료 끝은 항상 어제**다(일 평균은 하루가 끝나야 나온다). 오늘 찍은 영상의 전망은 어제에서 출발하고,
+  다음 날 아침 갱신 때 `level_forecast.json` 이 촬영일 출발로 다시 만들어진다.
+
+적용 순서, 기상 미갱신의 정확도 영향, 지점별 기준값, 메시지별 대응은 `자료_갱신_안내.md`.
+
 ## 5. 연계에 쓰는 API
 
 주소는 `http://<서버>:18000`. 전체 목록은 `/docs`. 인증은 없다.
@@ -111,7 +135,7 @@ cd watercast-<버전>-<날짜>
 | 장면 마스크 GeoTIFF | `GET /api/v1/regions/{region_id}/satellite/scenes/{scene_id}/mask` |
 | 위성 수위 · 실측 대조 | `GET /api/v1/regions/{region_id}/satellite/levels?station_id=&start=&end=` |
 | 공통 격자 면적 시계열 | `GET /api/v1/regions/{region_id}/satellite/area-series?start=&end=` |
-| 수위 전망 D+1~30 | `GET /api/v1/regions/{region_id}/gauge/{station_id}/forecast?as_of=&horizon=` |
+| 수위 전망 D+1~30 | `GET /api/v1/regions/{region_id}/gauge/{station_id}/forecast?as_of=&horizon=` — `{station_id}` 는 지점 이름·위성 위치 id(`daecheong`, `gupo` 등)·WAMIS 코드 어느 것이나. 응답의 `as_of_clamped`·`data_freshness`(자료 끝)·`level_reference`(값의 기준, EL.m 환산)·`weather_feed`·`fallback`(대체 모델 사유)을 같이 본다 |
 | 수체 시계열 예측 | `POST /api/v1/predictions` → `GET /api/v1/predictions/{id}/files` |
 | 탐지 잡 접수 | `POST /api/v1/wbms/segmentation/jobs` 본문에 `order_id scene_id work_id algm_id product_type product_id` 선택 |
 | 잡 상태 · 규약 산출물 경로 | `GET /api/v1/wbms/segmentation/jobs/{job_id}` → `result.product_tif` |
@@ -120,6 +144,9 @@ cd watercast-<버전>-<날짜>
 | 시 단위 수위 전망(실시간형, 2026-10-20) | `POST …/regions/{id}/gauge/collect-hourly`(WAMIS 시 자료 수집) → `GET …/gauge/{station}/forecast-hourly?as_of=&horizon_hours=1..48` |
 | 기상청 단기예보·댐 운영 자료(2026-10-20) | `POST …/regions/{id}/weather/forecast-collect`(KMA_API_KEY 에 단기예보 서비스 신청 필요) · `POST …/regions/{id}/dam/collect` · `GET …/dam` |
 | 최근 오류 조회(운영 점검, 2026-10-20) | `GET /api/v1/errors/recent?limit=50&min_status=400` |
+| 자료 상태(2026-12-04) | `GET /api/v1/feeds` · `GET /api/v1/regions/{id}/feeds` — 지역·지점별 수위·기상 자료 끝 날짜, 뒤처진 지점, 기준면 점검, 다시 만들 장면 · `GET /api/v1/feeds/outbound` — 컨테이너가 WAMIS·기상청에 닿는지 |
+| 호스트에서 받은 자료 올리기(2026-12-04, 갱신 도구가 부른다) | `POST …/regions/{id}/gauge/{station}/series`(일 수위) · `POST …/gauge/{station}/hourly`(시 수위) · `POST …/regions/{id}/weather/daily`(기상 일 관측) · `POST …/regions/{id}/dam/daily`(댐 운영) |
+| 장면 수위 전망 파일 다시 만들기(2026-12-04) | `POST /api/v1/scenes/level-forecast/refresh` 본문 `{}`(달라질 장면만) · `{"mode": "all"}` · `{"dry_run": true}` |
 
 `region_id` 는 `nakdong_busan`, `geum_daecheong` 등. `scene_id` 는 `20200302_ICEYE` 꼴.
 탐지 잡은 이미 탐지된 장면이면 즉시 `succeeded` 로 답하고, 규약 파일명
@@ -184,6 +211,9 @@ GPU 실행이 실패해도 CPU 로 자동 재시도). 잡의 `warnings`·`gpu_fa
   compose 파일은 체크섬 검사에서 제외라 `./install.sh` 를 다시 돌려도 된다.
   호스트 실탐지(`detect_scene.sh`)의 `docker run` 마운트에는 `:z` 가 없으니 그때도 막히면 `chcon -Rt container_file_t data backend/data`.
 - **체크섬 불일치**: 전송이 깨진 것. 다시 받는다.
+- **수위 전망이 2025-01 부터 나온다(`as_of_clamped: true`)**: 수위 자료가 묶음에 든 2024-12-31 에서 멈춰 있다. `python3 app/current/scripts/refresh_feeds.py` 로 어제까지 채운다(4-2절).
+- **수집 잡이 `failed` 에 `error_kind: "no_outbound"`**: 컨테이너가 바깥(WAMIS·기상청)에 닿지 못하는 서버다. 설정을 바꾸지 말고 호스트에서 갱신 도구를 돌린다. `GET /api/v1/feeds/outbound` 로 확인한다.
+- **갱신 도구가 `기준면이 바뀐 것으로 보입니다`**: 그 지점의 WAMIS 영점표고가 설정과 달라졌다. 전망이 단차만큼 어긋나므로 이노뎁에 알린다(`자료_갱신_안내.md` 7절).
 - **탐지 잡이 422 `no ① Pre_*.tif found …`**: 그 장면의 전처리 입력이 `data/incoming/handover/05_l1_pre/...` 에 없다 — 6절의 경로 규칙대로 두었는지 확인.
 - **탐지 잡이 `failed` 에 `docker executable not found` 또는 `Cannot connect to the Docker daemon`**: compose 의
   `/var/run/docker.sock` 줄이 빠졌거나 소켓 경로가 다르다(`docker context ls`). 임시로는 `./detect_scene.sh` 로 호스트에서 탐지한다.
@@ -203,6 +233,7 @@ GPU 실행이 실패해도 CPU 로 자동 재시도). 잡의 `warnings`·`gpu_fa
 | `logs/` | 설치·교체·확인 로그와 보고서 |
 | `배포_실행순서.md` | 배포 담당자용 명령 순서·설정 항목·확인·교체·장애 대응 |
 | `현장_배포_절차.md` | 새 서버(Ubuntu 24.04·새 세대 GPU)에 처음부터 올리는 순서 — 호스트 준비, GPU 판정 분기, 첫 장면 시험, 연계 값 |
+| `자료_갱신_안내.md` | 수위·기상 자료를 어제까지 채우고 매일 갱신하는 방법 — 호스트 갱신 도구, 기상 인증키, cron, 기준면, `level_forecast.json` 재생성. 앱 묶음에도 들어 있다(`app/current/자료_갱신_안내.md`) |
 | `data/wbms_runs/` | 탐지 캐시 마스크 18씬 GeoTIFF + meta + qc (부산 ICEYE 4 · PlanetScope 4, 대청 PlanetScope 10) |
 | `data/incoming/handover/` | 탐지 모델 가중치(03_model) · 전처리 입력 영상 22장(05_l1_pre) · 보조자료 DEM 등(06_aux) · 융합 LSTM 번들 · 기상 CSV |
 | `backend/data/` | 쓰기 디렉터리. 잡 상태 · 규약 산출물 · 사용자 지역 · 예측 결과 |

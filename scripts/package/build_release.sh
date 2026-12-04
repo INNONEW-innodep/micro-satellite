@@ -45,6 +45,8 @@ build_app_bundle() { # build_app_bundle <출력 디렉터리>
   done < .dockerignore
   tar -c "${excludes[@]}" --exclude=./dist --exclude=./.git -f - . | tar -x -C "$stage/$bundle" -f -
   rm -rf "$stage/$bundle/backend/data" "$stage/$bundle/data"
+  # 자료 갱신 안내는 앱 묶음에도 넣는다 — 앱만 교체한 설치본에서도 app/current/자료_갱신_안내.md 로 읽힌다
+  cp packaging/자료_갱신_안내.md "$stage/$bundle/자료_갱신_안내.md"
   python3 - "$stage/$bundle/VERSION.json" "$VER" "$BUILD_ID" "$GIT" "$IMAGE" <<'PY'
 import json, sys, datetime
 path, ver, build, git, image = sys.argv[1:6]
@@ -118,6 +120,7 @@ cp packaging/README_설치.md "$OUT/README_설치.md"
 cp packaging/배포_실행순서.md "$OUT/배포_실행순서.md"
 cp packaging/패키지_안내.md "$OUT/패키지_안내.md"
 cp packaging/현장_배포_절차.md "$OUT/현장_배포_절차.md"
+cp packaging/자료_갱신_안내.md "$OUT/자료_갱신_안내.md"
 cp docs/liaison/연계정리_이노뎁_2세부_작성본.md "$OUT/연계정리_이노뎁_2세부.md"
 chmod +x "$OUT"/*.sh
 

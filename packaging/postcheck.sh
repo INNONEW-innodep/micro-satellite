@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 배포 후 확인 — 환경·설정·컨테이너·API·데이터 디렉터리·탐지 준비 상태를 한 번에 점검하고 보고서를 남긴다.
+# 배포 후 확인 — 환경·설정·컨테이너·API·데이터 디렉터리·탐지 준비 상태·자료 최신 상태를 한 번에 점검하고 보고서를 남긴다.
 #
 #   ./postcheck.sh            전부 점검 (스모크 테스트 18개 포함), 보고서 logs/postcheck_<시각>.txt
 #   ./postcheck.sh --quick    스모크 테스트 생략(환경·컨테이너·헬스만)
@@ -87,6 +87,11 @@ if [ "$QUICK" = "0" ]; then
   log "E. 스모크 테스트 (18개)"
   if ./smoke_test.sh >>"$REPORT" 2>&1; then PASS=$((PASS+1)); ok "스모크 테스트 통과 (상세는 보고서)"; else FAILS+=("스모크 테스트"); printf '\033[1;31m  ✘\033[0m 스모크 테스트 실패 — 보고서 참고\n'; fi
 fi
+
+log "F. 자료 최신 상태 (선택 — 수위·기상 자료가 어제까지인지. 채우는 법은 자료_갱신_안내.md)"
+opt "자료 갱신 도구 app/current/scripts/refresh_feeds.py" sh_all "[ -f app/current/scripts/refresh_feeds.py ] && echo 있음 || { echo '없음 — 앱 묶음이 오래됐다. 새 앱 묶음을 ./update_app.sh 로 적용'; exit 1; }"
+opt "수위·기상 자료가 어제까지 (뒤처졌으면 python3 app/current/scripts/refresh_feeds.py)" sh_all "curl -fsS --max-time 60 '$API/api/v1/feeds' | python3 -c 'import json,sys; d=json.load(sys.stdin); bad=[r[\"region_id\"] for r in d[\"regions\"] if not r[\"ok\"]]; print(\"정상\", d[\"n_ok\"], \"/\", d[\"n_regions\"], \"지역 · 기대 최신일\", d[\"expected_latest\"], (\"· 뒤처짐 \" + \",\".join(bad)) if bad else \"\"); sys.exit(1 if bad else 0)'"
+opt "컨테이너의 바깥 연결 (안 닿아도 정상 — 자료는 호스트 갱신 도구가 받아 올린다)" sh_all "curl -fsS --max-time 30 '$API/api/v1/feeds/outbound' | python3 -c 'import json,sys; d=json.load(sys.stdin); print(\" · \".join(t[\"host\"] + (\" 닿음\" if t[\"reachable\"] else \" 안 닿음\") for t in d[\"targets\"]), \"\" if d[\"all_reachable\"] else \"— 수집 API 대신 호스트에서 refresh_feeds.py\")'"
 
 {
   echo
