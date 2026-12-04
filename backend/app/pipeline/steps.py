@@ -64,6 +64,9 @@ PREDICT_THRESHOLD = 0.5
 MIN_PREDICT_FRAMES = 3
 LEVELS_SCHEMA = "watercast.satellite.levels/1"
 LEVEL_FORECAST_SCHEMA = "watercast.level_forecast/1"  # 2026-10-20 장면 폴더 level_forecast.json
+# 2026-12-04 파일을 쓴 규칙의 판 — 전망 계산 규칙이 바뀌면 올린다. 판이 다른(또는 판·generated_at 이 없는 옛) 파일은
+# POST /scenes/level-forecast/refresh 가 다시 만든다. 2 = 기준면 보정·기상 뒤처짐 대체·지점 입력 요약(inputs) 추가.
+LEVEL_FORECAST_WRITER = 2
 LEVELS_NOTE_KO = "WBMS ③ 위성 상대 수위와 ④ 융합 LSTM 당일 보정 수위. 보정치가 수위계 기준면과 같다."
 
 # ③ calc_wlwa 의 DEM — 인수 패키지 06_aux 기준 상대경로. SAR(ICEYE)는 날짜별 격자 정렬본 디렉터리
@@ -989,16 +992,54 @@ class ScenePipelineRunner:
         return prediction_detail(summary)
 
     # ── 6. deliver ──────────────────────────────────────────────────────────
+    def level_forecast_inputs(self, region_id: str) -> dict[str, dict[str, Any]]:
+        """지점별 '전망을 만든 입력' 요약 — 수위 자료 끝·기상 자료 끝·학습 산출물·기준면 보정.
+
+        ``level_forecast.json`` 에 같이 적어 두고, 자료가 갱신된 뒤 이 값이 달라졌는지로 파일을 다시 만들지 정한다
+        (``backend/app/pipeline/jobs.py`` 의 ``level_forecast_refresh_reason``). 읽지 못하면 빈 dict.
+        """
+
+        try:
+            series_set = self.services.regions.load_series(region_id)
+        except Exception:  # noqa: BLE001 — 수위 자료가 없는 지역
+            return {}
+        model_stamp: str | None = None
+        service = getattr(self.services, "gauge_service", None)
+        if service is not None and hasattr(service, "active_artifacts"):
+            try:
+                art_dir, origin = service.active_artifacts(region_id)
+                stats = [f.stat() for f in sorted(Path(art_dir).glob("*.json"))]
+                if stats:
+                    model_stamp = f"{origin}:{len(stats)}:{sum(st.st_size for st in stats)}:{max(st.st_mtime_ns for st in stats)}"
+            except Exception:  # noqa: BLE001
+                model_stamp = None
+        weather_last = (series_set.meta or {}).get("weather_last_observed")
+        out: dict[str, dict[str, Any]] = {}
+        for station in series_set.stations:
+            datum = station.datum or {}
+            out[station.id] = {
+                "data_end": (station.period or [None, None])[1],
+                "weather_last_observed": weather_last,
+                "model_stamp": model_stamp,
+                "datum_shifts": [[s.get("effective_from"), s.get("offset_m"), bool(s.get("applied"))] for s in datum.get("shifts") or []],
+            }
+        return out
+
     def _level_forecast_payload(self, region_id: str, scene_id: str, iso: str) -> dict[str, Any]:
         """장면 폴더의 ``level_forecast.json`` — 촬영일을 원점으로, 위성 구역과 연결된 지상 수위계 지점마다 일 단위 수위 전망
         (``GET /regions/{id}/gauge/{station}/forecast`` 와 같은 본문, history 제외). 촬영일이 자료 밖이면 서비스 규칙대로
-        자료 끝에서 출발하고 ``as_of_clamped``·``origin_note_ko`` 로 알린다. 지상 자료·지점 연결이 없으면 stations=[] 와 사유."""
+        자료 끝에서 출발하고 ``as_of_clamped``·``origin_note_ko`` 로 알린다. 지상 자료·지점 연결이 없으면 stations=[] 와 사유.
+
+        파일은 만든 시점의 자료로 고정된다 — 수위·기상 자료를 갱신한 뒤에는 ``POST /scenes/level-forecast/refresh`` 로
+        다시 만든다(``generated_at``·``writer``·지점별 ``inputs`` 가 그 판단 근거)."""
 
         out: dict[str, Any] = {
             "schema": LEVEL_FORECAST_SCHEMA, "region_id": region_id, "scene_id": scene_id, "as_of_requested": iso,
+            "generated_at": utc_now_iso(), "writer": LEVEL_FORECAST_WRITER,
             "stations": [], "n": 0, "n_ok": 0,
             "note_ko": "촬영일을 원점으로 한 지상 수위계 일 단위 전망(검증에서 고른 모델). 같은 값은 GET /regions/{id}/gauge/{station}/forecast?as_of=촬영일 로도 받는다. "
-                       "시 단위 전망은 GET …/forecast-hourly.",
+                       "시 단위 전망은 GET …/forecast-hourly. 이 파일은 generated_at 시점의 자료로 만든 것이며, 자료를 갱신한 뒤에는 "
+                       "POST /scenes/level-forecast/refresh 로 다시 만든다.",
         }
         try:
             region = self.services.regions.get(region_id)
@@ -1019,8 +1060,9 @@ class ScenePipelineRunner:
             as_of = Date.fromisoformat(str(iso)[:10])
         except ValueError:
             as_of = None
+        inputs = self.level_forecast_inputs(region_id)
         for station_id, loc_id in links.items():
-            entry: dict[str, Any] = {"station_id": station_id, "loc_id": loc_id}
+            entry: dict[str, Any] = {"station_id": station_id, "loc_id": loc_id, "inputs": inputs.get(station_id)}
             try:
                 payload = service.forecast(region_id, station_id, as_of=as_of, horizon=None, history_days=1)
             except (KeyError, FileNotFoundError) as exc:  # 학습 산출물(models/gauge/<지점>)이 없다
@@ -1167,6 +1209,8 @@ class ScenePipelineRunner:
 __all__ = [
     "DEM_BY_TESTBED",
     "FATAL_STEPS",
+    "LEVEL_FORECAST_SCHEMA",
+    "LEVEL_FORECAST_WRITER",
     "MASK3_GENERATED_WARNING",
     "MIN_PREDICT_FRAMES",
     "PREDICT_HORIZON_STEPS",

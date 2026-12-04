@@ -13,14 +13,18 @@ from __future__ import annotations
 import copy
 import json
 import threading
+import time
 import uuid
+from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import date as Date
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from ..wbms.liaison import LIAISON_KEYS
 from .steps import (
+    LEVEL_FORECAST_WRITER,
     STEP_LABELS,
     STEP_ORDER,
     PipelineServices,
@@ -38,6 +42,76 @@ OUTPUT_KEYS: tuple[str, ...] = (
     "quicklook_url", "overlay_url", "mask_url", "product_url", "product_name", "water_area_km2",
     "area_series_url", "levels_url", "prediction_id", "prediction_url", "folder",
 )
+
+
+LEVEL_FORECAST_FILE = "level_forecast.json"
+# 전망 창(촬영일 + 예측일수)이 끝난 뒤에도 이만큼은 관측값이 고쳐질 수 있다고 본다(WAMIS 는 최근 며칠 값을 나중에 바로잡는다)
+LEVEL_FORECAST_REVISION_MARGIN_DAYS = 7
+LEVEL_FORECAST_REASONS_KO: dict[str, str] = {
+    "missing": "파일이 없음(이 기능 이전에 납품한 장면)",
+    "old_writer": "옛 규칙으로 만든 파일(생성 시각·입력 요약 없음)",
+    "links_changed": "위성 구역과 연결된 지점 구성이 바뀜",
+    "retry_failed": "지난번에 실패한 지점의 자료·모델이 바뀜",
+    "model_changed": "학습 산출물이 바뀜",
+    "datum_changed": "기준면 보정이 바뀜",
+    "new_observations": "수위 자료가 더 들어옴(출발일 또는 전망 구간의 관측값이 달라짐)",
+    "new_weather": "기상 자료가 더 들어옴",
+    "forced": "전체 다시 만들기(mode=all)",
+}
+
+
+def _parse_day(value: Any) -> Date | None:
+    try:
+        return Date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def level_forecast_refresh_reason(
+    doc: Mapping[str, Any] | None,
+    *,
+    links: Mapping[str, Any],
+    inputs_now: Mapping[str, Mapping[str, Any]],
+    image_date: Any,
+) -> str | None:
+    """장면의 ``level_forecast.json`` 을 다시 만들어야 하는 사유 코드 — 그대로 둬도 되면 ``None``.
+
+    매일 자료를 갱신해도 장면 전부를 다시 계산하지 않도록, 파일에 적어 둔 지점별 입력 요약(``inputs``)과 지금 값을 견준다.
+    수위·기상 자료가 늘어난 것은 **옛 자료 끝이 전망 창(촬영일 + 예측일수 + 여유) 안이었을 때만** 사유가 된다 — 창이
+    이미 다 관측된 옛 장면은 출발일도 관측 대조값도 달라지지 않는다. 모델·기준면이 바뀌면 언제나 다시 만든다.
+    """
+
+    if doc is None:
+        return "missing"
+    if not doc.get("generated_at") or doc.get("writer") != LEVEL_FORECAST_WRITER:
+        return "old_writer"
+    entries = {str(e.get("station_id")): e for e in doc.get("stations") or [] if isinstance(e, Mapping)}
+    if set(entries) != {str(k) for k in links}:
+        return "links_changed"
+    origin = _parse_day(image_date)
+    for station_id, entry in entries.items():
+        now = dict(inputs_now.get(station_id) or {})
+        was = dict(entry.get("inputs") or {})
+        if entry.get("status") != "ok":
+            if now != was:  # 같은 입력으로는 다시 해도 같은 실패 — 매일 헛돌지 않는다
+                return "retry_failed"
+            continue
+        if now.get("model_stamp") != was.get("model_stamp"):
+            return "model_changed"
+        if now.get("datum_shifts") != was.get("datum_shifts"):
+            return "datum_changed"
+        try:
+            horizon = int(entry.get("horizon") or 30)
+        except (TypeError, ValueError):
+            horizon = 30
+        window_end = origin + timedelta(days=horizon + LEVEL_FORECAST_REVISION_MARGIN_DAYS) if origin else None
+        for key, reason in (("data_end", "new_observations"), ("weather_last_observed", "new_weather")):
+            if now.get(key) == was.get(key):
+                continue
+            old = _parse_day(was.get(key))
+            if old is None or window_end is None or old < window_end:
+                return reason
+    return None
 
 
 class SceneConflictError(RuntimeError):
@@ -424,6 +498,130 @@ class ScenePipelineJobs:
                 "needs_mask 인 센서(SAR)는 날짜별 3-class 마스크가 없으면 가장 가까운 날짜 것을, 그것도 없으면 영상 유효 범위로 "
                 "생성한 마스크(바다 없음 가정)를 쓴다(경고로 알린다). module_sensor 가 key 와 다른 센서(umbra→iceye)는 그 모델로 탐지한다."
             ),
+        }
+
+    # ── 2026-12-04 level_forecast.json 다시 만들기 ──────────────────────────────
+    def _level_forecast_targets(self, region_id: str | None, scene_ids: Iterable[str] | None) -> list[dict[str, Any]]:
+        wanted = {str(s) for s in scene_ids} if scene_ids is not None else None
+        with self._lock:
+            out = [
+                {
+                    "scene_id": str(r["scene_id"]), "region_id": str(r["region_id"]), "image_date": r.get("image_date"),
+                    "status": r.get("status"), "folder": Path(r["internal"]["folder"]),
+                }
+                for r in self._records.values()
+                if (region_id is None or r.get("region_id") == region_id) and (wanted is None or str(r["scene_id"]) in wanted)
+            ]
+        return sorted(out, key=lambda t: (t["region_id"], str(t["image_date"] or ""), t["scene_id"]))
+
+    def _region_links(self, region_id: str) -> dict[str, Any]:
+        try:
+            manifest = getattr(self.services.regions.get(region_id), "manifest", None) or {}
+        except Exception:  # noqa: BLE001
+            return {}
+        gauge_cfg = manifest.get("gauge") or {}
+        if not gauge_cfg.get("available", True):
+            return {}
+        return dict(gauge_cfg.get("satellite_location_links") or {})
+
+    def refresh_level_forecasts(
+        self,
+        *,
+        region_id: str | None = None,
+        scene_ids: Iterable[str] | None = None,
+        mode: str = "needed",
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """장면 폴더의 ``level_forecast.json`` 을 지금 자료로 다시 만든다(없으면 새로 만든다).
+
+        ``mode="needed"``(기본) 는 :func:`level_forecast_refresh_reason` 이 사유를 준 장면만, ``"all"`` 은 전부.
+        ``dry_run`` 은 어떤 장면이 대상인지만 돌려주고 쓰지 않는다. 돌고 있는 파이프라인의 장면과 납품 단계까지 가지 못한
+        장면(폴더에 scene.json·level_forecast.json 이 없음)은 건드리지 않는다. 지상 수위계와 연결된 지점이 없는 지역은
+        ``stations=[]`` 와 사유가 든 파일이 된다(납품 단계와 같은 모양).
+        """
+
+        if mode not in ("needed", "all"):
+            raise ValueError("mode 는 needed 또는 all 이어야 합니다")
+        started = time.monotonic()
+        targets = self._level_forecast_targets(region_id, scene_ids)
+        links_cache: dict[str, dict[str, Any]] = {}
+        inputs_cache: dict[str, dict[str, dict[str, Any]]] = {}
+        items: list[dict[str, Any]] = []
+        for target in targets:
+            rid, sid, folder = target["region_id"], target["scene_id"], target["folder"]
+            item: dict[str, Any] = {
+                "scene_id": sid, "region_id": rid, "image_date": target["image_date"],
+                "action": None, "reason": None, "reason_ko": None,
+            }
+            items.append(item)
+            path = folder / LEVEL_FORECAST_FILE
+            if target["status"] in ACTIVE_STATUSES:
+                item.update(action="skipped", reason="active", reason_ko="파이프라인이 돌고 있는 장면 — 끝나면 납품 단계가 새로 쓴다")
+                continue
+            if not path.is_file() and not (folder / "scene.json").is_file():
+                item.update(action="skipped", reason="not_delivered", reason_ko="납품 단계까지 가지 못한 장면")
+                continue
+            if rid not in links_cache:
+                links_cache[rid] = self._region_links(rid)
+                inputs_cache[rid] = self.runner.level_forecast_inputs(rid) if links_cache[rid] else {}
+            doc: dict[str, Any] | None = None
+            if path.is_file():
+                try:
+                    loaded = json.loads(path.read_text(encoding="utf-8"))
+                    doc = loaded if isinstance(loaded, dict) else None
+                except (OSError, ValueError):
+                    doc = None
+            existed = path.is_file()
+            reason = level_forecast_refresh_reason(
+                doc, links=links_cache[rid], inputs_now=inputs_cache[rid], image_date=target["image_date"],
+            )
+            if doc is not None:
+                item["generated_at_before"] = doc.get("generated_at")
+            if reason is None and mode == "all":
+                reason = "forced"
+            if reason is None:
+                item.update(action="fresh", n=doc.get("n") if doc else None, n_ok=doc.get("n_ok") if doc else None)
+                continue
+            item.update(reason=reason, reason_ko=LEVEL_FORECAST_REASONS_KO.get(reason, reason))
+            if dry_run:
+                item["action"] = "would_create" if not existed else "would_refresh"
+                continue
+            try:
+                payload = self.runner._level_forecast_payload(rid, sid, str(target["image_date"] or ""))
+                write_json(path, payload)
+            except Exception as exc:  # noqa: BLE001 — 한 장면 실패가 나머지를 막지 않는다
+                item.update(action="failed", error=str(exc) or exc.__class__.__name__)
+                continue
+            with self._lock:
+                record = self._records.get(sid)
+                if record is not None and Path(record["internal"]["folder"]) == folder and record.get("status") not in ACTIVE_STATUSES:
+                    files = [f for f in record["internal"].get("files") or [] if f != "status.json"]
+                    if LEVEL_FORECAST_FILE not in files:
+                        record["internal"]["files"] = sorted(set(files) | {LEVEL_FORECAST_FILE}) + ["status.json"]
+                        try:
+                            self._save(record)
+                        except OSError:
+                            pass
+            origins = sorted({str(e.get("as_of")) for e in payload["stations"] if e.get("status") == "ok" and e.get("as_of")})
+            item.update(
+                action="created" if not existed else "refreshed", n=payload["n"], n_ok=payload["n_ok"],
+                generated_at=payload["generated_at"], as_of=origins,
+                as_of_clamped=any(bool(e.get("as_of_clamped")) for e in payload["stations"] if e.get("status") == "ok"),
+                station_errors={str(e.get("station_id")): e.get("error") for e in payload["stations"] if e.get("status") != "ok"} or None,
+                reason_file_ko=payload.get("reason_ko"),
+            )
+
+        def count(*actions: str) -> int:
+            return sum(1 for i in items if i["action"] in actions)
+
+        return {
+            "mode": mode, "dry_run": bool(dry_run), "region_id": region_id,
+            "n_scenes": len(items),
+            "n_refreshed": count("refreshed"), "n_created": count("created"),
+            "n_would_change": count("would_refresh", "would_create"),
+            "n_fresh": count("fresh"), "n_skipped": count("skipped"), "n_failed": count("failed"),
+            "elapsed_s": round(time.monotonic() - started, 2),
+            "items": items,
         }
 
     def shutdown(self) -> None:
