@@ -22,6 +22,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
 from ..gauge.regions import RegionError, RegionNotFoundError, RegionRegistry
+from ..gauge.service import _today_kst as today_kst
+from ..outbound import OutboundUnavailable, require_outbound
 from .jobs import JobConflictError, ProgressUpdate, ScreenJobs
 
 router = APIRouter(tags=["regions"])
@@ -68,12 +70,14 @@ def load_wamis_module() -> Any:
 def wamis_list_basin_stations(basin: int) -> list[dict[str, str]]:
     """유역 관측소 목록(인터넷 필요). 테스트가 바꿔 끼우는 지점."""
 
+    require_outbound("wamis")  # 바깥 연결이 막힌 곳에서는 긴 재시도 없이 바로 저장소 사본으로 넘어가게
     return load_wamis_module().list_basin_stations(int(basin), attempts=LIST_ATTEMPTS)
 
 
 def wamis_collect(stations: dict[str, str], start_digits: str, end_digits: str) -> tuple[dict[str, list], list[str]]:
     """일 수위 수집(인터넷 필요) → ({지점 id: [{date(YYYYMMDD), water_level_m, obscd}]}, 수집 실패 목록). 테스트가 바꿔 끼우는 지점."""
 
+    require_outbound("wamis")  # 못 닿으면 OutboundUnavailable — 요청마다 60초 시간 초과를 기다리지 않는다
     module = load_wamis_module()
     before = len(module.FETCH_FAILURES)
     result = module.collect(dict(stations), str(start_digits), str(end_digits))
@@ -247,18 +251,40 @@ def _iso(digits: str) -> str:
     return f"{text[:4]}-{text[4:6]}-{text[6:8]}" if len(text) >= 8 and text[:8].isdigit() else text[:10]
 
 
+def resolve_collect_target(registry: RegionRegistry, region_id: str, spec: CollectStation) -> str:
+    """수집한 행을 병합할 지점 id — 같은 관측소(코드)가 이미 지역에 있으면 그 지점, 아니면 부른 id 를 별칭(위성 위치 id·이름)으로 푼 것.
+
+    연계 모듈이 `daecheong`·`3008690` 처럼 다른 표기로 수집을 걸어도 2024년까지의 기존 지점에 이어 붙는다(새 지점이 따로 생기면
+    그 지점은 모델이 없어 전망이 나오지 않는다).
+    """
+
+    try:
+        index = registry.station_index(region_id)
+    except RegionError:
+        return str(spec.id)
+    same_code = [item["id"] for item in index if item["source_code"] and item["source_code"] == spec.code]
+    if len(same_code) == 1:
+        return same_code[0]
+    return registry.resolve_station_id(region_id, str(spec.id))
+
+
 def build_collect_run(registry: RegionRegistry, region_id: str, payload: GaugeCollectRequest):
     """잡 본문 — 지점마다 WAMIS 수집 → 커버리지 → 지역 시계열 병합(replace=false, 메타 source=WAMIS)."""
 
     start8, end8 = _digits(payload.start), _digits(payload.end)
     expected = (payload.end - payload.start).days + 1
     specs = list(payload.stations)
+    targets = {id(spec): resolve_collect_target(registry, region_id, spec) for spec in specs}
 
     def pending(spec: CollectStation, status: str) -> dict[str, Any]:
-        return {
-            "id": spec.id, "name": spec.name, "code": spec.code, "terrain": spec.terrain,
+        sid = targets[id(spec)]
+        entry = {
+            "id": sid, "name": spec.name, "code": spec.code, "terrain": spec.terrain,
             "n_days": 0, "expected_days": expected, "coverage": None, "period": None, "status": status, "note": None,
         }
+        if sid != spec.id:
+            entry["requested_id"] = spec.id  # 위성 위치 id·코드로 부른 것을 기존 지점에 맞췄다
+        return entry
 
     def run(update: ProgressUpdate) -> dict[str, Any]:
         results: list[dict[str, Any]] = []
@@ -269,11 +295,28 @@ def build_collect_run(registry: RegionRegistry, region_id: str, payload: GaugeCo
             notes: list[str] = []
             try:
                 fetched, failures = wamis_collect({spec.id: spec.code}, start8, end8)
+            except OutboundUnavailable as exc:
+                # 바깥 연결이 막힌 서버 — 나머지 지점도 같은 결과이므로 여기서 멈추고 이유·대안을 잡에 남긴다
+                for rest in specs[index:]:
+                    blocked = pending(rest, "failed")
+                    blocked["note"] = "수집 실패: 이 서버에서 WAMIS 로 나가는 연결이 되지 않습니다(hint_ko 참고)"
+                    results.append(blocked)
+                update(
+                    stations=results, current=None, n_stations=len(results), n_merged=0, n_low_coverage=0, n_failed=len(results),
+                    error_kind=exc.error_kind, hint_ko=exc.hint_ko, outbound=exc.probe,
+                )
+                raise
             except Exception as exc:  # noqa: BLE001 - 지점 하나의 실패가 나머지를 막지 않는다
                 entry.update(status="failed", note=f"수집 실패: {type(exc).__name__}: {exc}")
                 results.append(entry)
                 continue
             rows = [r for r in (fetched.get(spec.id) or []) if r.get("water_level_m") is not None]
+            # WAMIS 는 오늘 날짜에도 '지금까지의 평균'을 일 수위로 내준다(덜 찬 값). 저장하면 내일 값이 바뀌므로 어제까지만 받는다.
+            today8 = _digits(today_kst())
+            n_partial = sum(1 for r in rows if str(r.get("date") or "")[:8] >= today8)
+            if n_partial:
+                rows = [r for r in rows if str(r.get("date") or "")[:8] < today8]
+                notes.append(f"오늘({_iso(today8)}) 이후 {n_partial}행은 아직 덜 찬 일 평균이라 저장하지 않았습니다")
             if failures:
                 notes.append(f"연도별 수집 실패 {len(failures)}건(결측과 구분): " + "; ".join(failures[:5]))
                 entry["fetch_failures"] = failures
@@ -287,10 +330,13 @@ def build_collect_run(registry: RegionRegistry, region_id: str, payload: GaugeCo
                 entry.update(status="empty", note=" / ".join(notes))
                 results.append(entry)
                 continue
+            sid = targets[id(spec)]
+            # 기존 지점에 맞춰 병합할 때 요청에 이름이 따로 없었으면(이름 = 부른 id) 기존 표시 이름을 지우지 않는다
+            name = spec.name if (sid == spec.id or spec.name != spec.id) else None
             try:
                 station = registry.upsert_station_series(
-                    region_id, spec.id, rows, replace=False,
-                    station_meta={"name": spec.name, "source": "WAMIS", "source_code": spec.code, "terrain": spec.terrain, "terrain_note": spec.terrain_note},
+                    region_id, sid, rows, replace=False,
+                    station_meta={"name": name, "source": "WAMIS", "source_code": spec.code, "terrain": spec.terrain, "terrain_note": spec.terrain_note},
                 )
             except RegionError as exc:
                 entry.update(status="failed", note=f"병합 실패: {exc}")
@@ -330,7 +376,9 @@ def build_collect_run(registry: RegionRegistry, region_id: str, payload: GaugeCo
         "모델 평가 화면 ② 용. `stations[]` {id, name, code(7자리), terrain, terrain_note} 마다 WAMIS 일 수위를 받아(연 단위 재시도) "
         "`POST /regions/{id}/gauge/{station}/series` 와 같은 경로로 병합한다(replace=false, 사용자 사본·QC·지점 메타 source=WAMIS·"
         "source_code 동일). `min_coverage` 미달 지점도 병합하되 `status=low_coverage` 와 note 로 표시한다. 진행은 "
-        "`GET …/gauge/collect/jobs/{job_id}`. 지역당 동시에 하나(409)."
+        "`GET …/gauge/collect/jobs/{job_id}`. 지역당 동시에 하나(409). 이 서버에서 WAMIS 로 나가는 연결이 막혀 있으면 "
+        "몇 초 안에 잡이 `failed` 로 끝나며 `error_kind=no_outbound`·`hint_ko`(호스트에서 scripts/refresh_feeds.py 로 받아 올리기)를 "
+        "남긴다 — 연결 상태는 `GET /feeds/outbound`."
     ),
 )
 async def gauge_collect(region_id: str, payload: GaugeCollectRequest, request: Request):

@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from ..gauge import kma_forecast
 from ..gauge.regions import RegionNotFoundError, RegionRegistry
+from ..outbound import OutboundUnavailable, require_outbound
 from .jobs import JobConflictError, ProgressUpdate, ScreenJobs
 
 router = APIRouter(tags=["regions"])
@@ -72,6 +73,7 @@ def _write_json(path: Path, doc: dict[str, Any]) -> None:
 def kma_collect(service_key: str, lat: float, lon: float) -> dict[str, Any]:
     """인터넷 필요. 테스트가 바꿔 끼우는 지점."""
 
+    require_outbound("kma")
     return kma_forecast.collect(service_key, lat, lon)
 
 
@@ -168,6 +170,7 @@ def fetch_dam_rows(code: str, start: Date, end: Date) -> tuple[list[dict[str, An
 
     from .wamis import load_wamis_module  # 일 수위 스크립트의 재시도 fetch 재사용
 
+    require_outbound("wamis")  # 못 닿으면 OutboundUnavailable — 달마다 60초 시간 초과를 기다리지 않는다
     module = load_wamis_module()
     rows: list[dict[str, Any]] = []
     failures: list[str] = []
@@ -202,37 +205,52 @@ class DamCollectRequest(BaseModel):
         return self
 
 
+def store_dam_rows(registry: RegionRegistry, region_id: str, rows: list[dict[str, Any]], *, dam_code: str, dam_name: str | None, source: str | None = None) -> tuple[dict[str, Any], int]:
+    """댐 일 운영 행을 ``weather/dam_daily.json`` 에 날짜 기준으로 병합(같은 날짜는 새 값)하고 매니페스트 ``dam`` 을 갱신 → (문서, 새 날짜 수).
+    수집 잡(``POST …/dam/collect``)과 올리기(``POST …/dam/daily``)가 같이 쓴다."""
+
+    path = registry.dam_write_path(region_id)
+    existing: dict[str, dict[str, Any]] = {}
+    previous: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+            for r in previous.get("rows") or []:
+                existing[str(r.get("date"))] = dict(r)
+        except (OSError, ValueError):
+            existing, previous = {}, {}
+    n_new = 0
+    for r in rows:
+        if r["date"] not in existing:
+            n_new += 1
+        existing[r["date"]] = r
+    keys = sorted(existing)
+    name = dam_name or (previous.get("dam_name") if str(previous.get("dam_code") or "") == str(dam_code) else None)
+    doc = {
+        "schema": DAM_SCHEMA, "region_id": region_id, "dam_code": dam_code, "dam_name": name,
+        "source": source or "WAMIS wkd/mn_dtdata (개방 API, 무인증)", "fields_ko": {"dam_level_m": "저수위 EL.m", "inflow_cms": "유입량 m³/s", "outflow_cms": "총방류량 m³/s", "power_cms": "발전방류 m³/s", "spillway_cms": "여수로 방류 m³/s", "other_cms": "기타 방류 m³/s", "intake_cms": "취수량 m³/s", "rain_mm": "댐 강우 mm"},
+        "n": len(keys), "period": [keys[0], keys[-1]] if keys else None, "updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "rows": [existing[k] for k in keys],
+        "note_ko": "예측기 ridge_arx_season 의 댐 입력(원점 이전 총방류·유입·저수위). 방류 계획은 공개 API 가 없어 들어가지 않는다.",
+    }
+    _write_json(path, doc)
+    registry.update_manifest_section(region_id, "dam", {"code": dam_code, "name": name, "daily_file": "weather/dam_daily.json"})
+    return doc, n_new
+
+
 def build_dam_collect_run(registry: RegionRegistry, region_id: str, payload: DamCollectRequest):
     def run(update: ProgressUpdate) -> dict[str, Any]:
         update(progress=0.05, current="WAMIS 요청 중")
-        rows, failures = fetch_dam_rows(payload.dam_code, payload.start, payload.end)  # type: ignore[arg-type]
+        try:
+            rows, failures = fetch_dam_rows(payload.dam_code, payload.start, payload.end)  # type: ignore[arg-type]
+        except OutboundUnavailable as exc:
+            update(current=None, error_kind=exc.error_kind, hint_ko=exc.hint_ko, outbound=exc.probe)
+            raise
         if not rows:
             raise RuntimeError("받은 댐 자료가 없습니다 — 댐 코드·기간을 확인하세요" + (f" ({failures[0]})" if failures else ""))
         update(progress=0.8, current="병합 중")
-        path = registry.dam_write_path(region_id)
-        existing: dict[str, dict[str, Any]] = {}
-        if path.is_file():
-            try:
-                for r in json.loads(path.read_text(encoding="utf-8")).get("rows") or []:
-                    existing[str(r.get("date"))] = dict(r)
-            except (OSError, ValueError):
-                existing = {}
-        n_new = 0
-        for r in rows:
-            if r["date"] not in existing:
-                n_new += 1
-            existing[r["date"]] = r
-        keys = sorted(existing)
-        doc = {
-            "schema": DAM_SCHEMA, "region_id": region_id, "dam_code": payload.dam_code, "dam_name": payload.dam_name,
-            "source": "WAMIS wkd/mn_dtdata (개방 API, 무인증)", "fields_ko": {"dam_level_m": "저수위 EL.m", "inflow_cms": "유입량 m³/s", "outflow_cms": "총방류량 m³/s", "power_cms": "발전방류 m³/s", "spillway_cms": "여수로 방류 m³/s", "other_cms": "기타 방류 m³/s", "intake_cms": "취수량 m³/s", "rain_mm": "댐 강우 mm"},
-            "n": len(keys), "period": [keys[0], keys[-1]] if keys else None, "updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-            "rows": [existing[k] for k in keys],
-            "note_ko": "예측기 ridge_arx_season 의 댐 입력(원점 이전 총방류·유입·저수위). 방류 계획은 공개 API 가 없어 들어가지 않는다.",
-        }
-        _write_json(path, doc)
-        registry.update_manifest_section(region_id, "dam", {"code": payload.dam_code, "name": payload.dam_name, "daily_file": "weather/dam_daily.json"})
-        return {"n_rows": len(rows), "n_new": n_new, "n_total": len(keys), "period": doc["period"], "failures": failures[:24], "current": None,
+        doc, n_new = store_dam_rows(registry, region_id, rows, dam_code=payload.dam_code, dam_name=payload.dam_name)
+        return {"n_rows": len(rows), "n_new": n_new, "n_total": doc["n"], "period": doc["period"], "failures": failures[:24], "current": None,
                 "note": (f"{len(failures)}개 달은 받지 못했습니다(기존 자료는 유지)" if failures else None)}
 
     return run
@@ -279,4 +297,4 @@ async def dam_status(region_id: str, request: Request, tail: Annotated[int, Quer
             "note_ko": meta.get("note_ko") or "아직 받은 댐 자료가 없어요 — POST …/dam/collect"}
 
 
-__all__ = ["DamCollectRequest", "ForecastCollectRequest", "build_dam_collect_run", "fetch_dam_rows", "kma_collect", "parse_dam_payload", "router"]
+__all__ = ["DamCollectRequest", "ForecastCollectRequest", "build_dam_collect_run", "fetch_dam_rows", "kma_collect", "parse_dam_payload", "router", "store_dam_rows"]

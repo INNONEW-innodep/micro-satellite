@@ -48,6 +48,13 @@ CONTRACT_PATHS = {
     "/api/v1/regions/{region_id}/dam/collect",
     "/api/v1/regions/{region_id}/dam/collect/jobs/{job_id}",
     "/api/v1/regions/{region_id}/dam",
+    # 2026-12-04: 자료 최신 상태·바깥 연결 확인·호스트 수집분 올리기·장면 전망 파일 다시 만들기
+    "/api/v1/feeds/outbound",
+    "/api/v1/feeds",
+    "/api/v1/regions/{region_id}/feeds",
+    "/api/v1/regions/{region_id}/weather/daily",
+    "/api/v1/regions/{region_id}/dam/daily",
+    "/api/v1/scenes/level-forecast/refresh",
 }
 
 

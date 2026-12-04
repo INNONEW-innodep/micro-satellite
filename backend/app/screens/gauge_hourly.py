@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from datetime import date as Date
 from datetime import datetime, timedelta
@@ -18,6 +19,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
+from ..gauge.datum import DATUM_FILE, correct_hourly_rows, level_reference
 from ..gauge.hourly import (
     HORIZONS_HOURS,
     MAX_HORIZON_HOURS,
@@ -31,6 +33,7 @@ from ..gauge.hourly import (
     wamis_fetch_hourly,
 )
 from ..gauge.regions import RegionNotFoundError, RegionRegistry, StationNotFoundError, _safe_station_dirname
+from ..outbound import OutboundUnavailable, require_outbound
 from .jobs import JobConflictError, ProgressUpdate, ScreenJobs
 
 router = APIRouter(tags=["regions"])
@@ -60,6 +63,7 @@ def _jobs(request: Request) -> ScreenJobs:
 def fetch_hourly_rows(code: str, start: Date, end: Date) -> tuple[list[tuple[str, float | None]], list[str]]:
     """인터넷 필요. 테스트가 바꿔 끼우는 지점."""
 
+    require_outbound("wamis")  # 못 닿으면 OutboundUnavailable — 달마다 60초 시간 초과를 기다리지 않는다
     return wamis_fetch_hourly(code, start, end)
 
 
@@ -67,33 +71,59 @@ def _station_file(registry: RegionRegistry, region_id: str, station_id: str) -> 
     return hourly_path(registry._user_region_dir(region_id), _safe_station_dirname(station_id))
 
 
+def _datum_mtime(registry: RegionRegistry, region_id: str) -> float:
+    try:
+        return registry.get(region_id).asset_path(DATUM_FILE).stat().st_mtime
+    except (OSError, RegionNotFoundError):
+        return 0.0
+
+
+def load_hourly_corrected(registry: RegionRegistry, region_id: str, station_id: str, path: Path | None = None) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """시 단위 자료를 읽어 기준면(영점표고) 변경 구간을 모델 기준으로 되돌린다 → (자료, 보정 기록 | None).
+
+    파일은 받은 값 그대로 두고 읽을 때마다 보정한다(일 수위 ``RegionRegistry.load_series`` 와 같은 규칙·같은 설정 파일).
+    """
+
+    doc = load_hourly(path or _station_file(registry, region_id, station_id))
+    if doc is None:
+        return None, None
+    try:
+        station_datum = registry.station_datum(registry.load_datum(region_id), station_id, str(doc.get("source_code") or ""))
+    except RegionNotFoundError:
+        station_datum = None
+    rows, info = correct_hourly_rows(doc.get("rows") or [], station_datum)
+    if info and info.get("n_corrected"):
+        doc = {**doc, "rows": rows}
+    return doc, info
+
+
 class _ForecasterCache:
-    """지점 파일(mtime)·원점 인덱스가 같으면 학습한 모델을 다시 쓴다 — 화면이 예측시간만 바꿔 다시 물을 때 수 초를 아낀다."""
+    """지점 파일(mtime)·기준면 설정(mtime)이 같으면 학습한 모델을 다시 쓴다 — 화면이 예측시간만 바꿔 다시 물을 때 수 초를 아낀다."""
 
     def __init__(self, limit: int = 16) -> None:
         self._lock = threading.Lock()
-        self._items: dict[tuple[str, str, float], HourlyForecaster] = {}
+        self._items: dict[tuple[str, str, float, float], tuple[HourlyForecaster, dict[str, Any] | None]] = {}
         self._limit = limit
 
-    def get(self, region_id: str, station_id: str, path: Path) -> HourlyForecaster | None:
+    def get_with_datum(self, registry: RegionRegistry, region_id: str, station_id: str, path: Path) -> tuple[HourlyForecaster | None, dict[str, Any] | None]:
         try:
             mtime = path.stat().st_mtime
         except OSError:
-            return None
-        key = (region_id, station_id, mtime)
+            return None, None
+        key = (region_id, station_id, mtime, _datum_mtime(registry, region_id))
         with self._lock:
-            fc = self._items.get(key)
-        if fc is not None:
-            return fc
-        doc = load_hourly(path)
+            hit = self._items.get(key)
+        if hit is not None:
+            return hit
+        doc, info = load_hourly_corrected(registry, region_id, station_id, path)
         if doc is None:
-            return None
+            return None, None
         fc = HourlyForecaster.from_doc(doc)
         with self._lock:
             if len(self._items) >= self._limit:
                 self._items.pop(next(iter(self._items)))
-            self._items[key] = fc
-        return fc
+            self._items[key] = (fc, info)
+        return fc, info
 
 
 def _cache(request: Request) -> _ForecasterCache:
@@ -140,6 +170,7 @@ def build_hourly_collect_run(registry: RegionRegistry, region_id: str, payload: 
     series_set = registry.load_series(region_id)
     specs: list[tuple[HourlyStation, str, str]] = []
     for spec in payload.stations:
+        spec.id = registry.resolve_station_id(region_id, spec.id)  # 위성 위치 id·코드로 와도 실제 지점 id 로
         code = spec.code
         name = spec.id
         try:
@@ -161,6 +192,13 @@ def build_hourly_collect_run(registry: RegionRegistry, region_id: str, payload: 
             entry: dict[str, Any] = {"id": spec.id, "name": name, "code": code, "status": "running", "n_rows": 0, "n_new": 0, "n_total": 0, "period": None, "failures": [], "note": None}
             try:
                 rows, failures = fetch_hourly_rows(code, payload.start, payload.end)  # type: ignore[arg-type]
+            except OutboundUnavailable as exc:
+                # 바깥 연결이 막힌 서버 — 나머지 지점도 같으니 멈추고 이유·대안을 잡에 남긴다
+                for rest_spec, rest_name, rest_code in specs[index:]:
+                    results.append({"id": rest_spec.id, "name": rest_name, "code": rest_code, "status": "failed", "n_rows": 0, "n_new": 0, "n_total": 0, "period": None, "failures": [],
+                                    "note": "수집 실패: 이 서버에서 WAMIS 로 나가는 연결이 되지 않습니다(hint_ko 참고)"})
+                update(stations=results, current=None, n_done=0, n_failed=len(results), error_kind=exc.error_kind, hint_ko=exc.hint_ko, outbound=exc.probe)
+                raise
             except Exception as exc:  # noqa: BLE001
                 entry.update(status="failed", note=f"수집 실패: {exc}")
                 results.append(entry)
@@ -235,13 +273,14 @@ async def collect_hourly_job(region_id: str, job_id: str, request: Request) -> d
 
 def _hourly_status_item(registry: RegionRegistry, region_id: str, station_id: str, *, with_eval: bool) -> dict[str, Any]:
     path = _station_file(registry, region_id, station_id)
-    doc = load_hourly(path)
+    doc, datum_info = load_hourly_corrected(registry, region_id, station_id, path)
     if doc is None:
-        return {"station_id": station_id, "available": False, "n_hours": 0, "period": None, "note_ko": "시 단위 자료가 아직 없어요 — collect-hourly 로 받으세요"}
+        return {"station_id": station_id, "available": False, "n_hours": 0, "period": None, "note_ko": "시 단위 자료가 아직 없어요 — collect-hourly 로 받거나 POST …/gauge/{station}/hourly 로 올리세요"}
     item: dict[str, Any] = {
         "station_id": station_id, "available": True, "n_hours": int(doc.get("n") or 0), "period": doc.get("period"),
         "source": doc.get("source"), "source_code": doc.get("source_code"), "updated_at": doc.get("updated_at"),
         "enough_to_forecast": int(doc.get("n") or 0) >= MIN_HOURS_TO_FIT,
+        "datum": datum_info,
     }
     if with_eval:
         item["holdout"] = holdout_eval(doc)
@@ -272,6 +311,7 @@ async def hourly_status(region_id: str, request: Request, with_eval: Annotated[b
 async def hourly_station_status(region_id: str, station_id: str, request: Request, with_eval: Annotated[bool, Query()] = True) -> dict[str, Any]:
     _region_or_404(request, region_id)
     registry = _regions(request)
+    station_id = registry.resolve_station_id(region_id, station_id)
     item = await run_in_threadpool(_hourly_status_item, registry, region_id, station_id, with_eval=with_eval)
     if not item["available"]:
         raise HTTPException(status_code=404, detail=f"지점 {station_id!r} 의 시 단위 자료가 없습니다 — POST /regions/{region_id}/gauge/collect-hourly 로 먼저 받으세요")
@@ -307,8 +347,10 @@ async def forecast_hourly(
 ) -> dict[str, Any]:
     _region_or_404(request, region_id)
     registry = _regions(request)
+    requested_station = station_id
+    station_id = registry.resolve_station_id(region_id, station_id)
     path = _station_file(registry, region_id, station_id)
-    fc = _cache(request).get(region_id, station_id, path)
+    fc, datum_info = _cache(request).get_with_datum(registry, region_id, station_id, path)
     if fc is None:
         raise HTTPException(status_code=404, detail=f"지점 {station_id!r} 의 시 단위 자료가 없습니다 — POST /regions/{region_id}/gauge/collect-hourly 로 먼저 받으세요")
     origin = _parse_as_of(as_of)
@@ -322,7 +364,84 @@ async def forecast_hourly(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     result.update({"region_id": region_id, "station_id": station_id, "as_of_requested": as_of, "as_of_clamped": clamped, "origin_note_ko": note})
+    result["level_reference"] = level_reference(datum_info)
+    result["station_alias"] = {"requested": requested_station, "resolved": station_id} if requested_station != station_id else None
     return result
 
 
-__all__ = ["HourlyCollectRequest", "HourlyStation", "build_hourly_collect_run", "fetch_hourly_rows", "router"]
+# ── 올리기(호스트에서 받은 시 자료) ─────────────────────────────────────────────────────
+
+
+class HourlyUploadRequest(BaseModel):
+    """컨테이너가 밖으로 나가지 못하는 설치에서, 호스트가 받은 WAMIS 시 수위를 올린다."""
+
+    rows: list[list[Any]] = Field(min_length=1, max_length=200_000, description="[[YYYYMMDDHH, 수위 m], …] — HH 는 01..24(24 는 다음날 0시)")
+    code: str | None = Field(default=None, pattern=r"^\d{7}$", description="WAMIS 관측소 코드(7자리). 비우면 지점 메타 source_code")
+    name: str | None = Field(default=None, max_length=80)
+
+
+def _parse_hourly_upload(rows: list[list[Any]]) -> list[tuple[str, float | None]]:
+    out: list[tuple[str, float | None]] = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, (list, tuple)) or len(row) < 2:
+            raise HTTPException(status_code=422, detail=f"rows[{index}] 는 [YYYYMMDDHH, 수위] 꼴이어야 합니다: {str(row)[:60]!r}")
+        key = str(row[0]).strip()
+        if len(key) != 10 or not key.isdigit() or not (1 <= int(key[8:10]) <= 24):
+            raise HTTPException(status_code=422, detail=f"rows[{index}] 의 시각은 YYYYMMDDHH(HH 01..24)여야 합니다: {key!r}")
+        try:
+            datetime(int(key[:4]), int(key[4:6]), int(key[6:8]))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"rows[{index}] 의 날짜가 달력에 없습니다: {key!r}") from exc
+        value: float | None
+        if row[1] is None or (isinstance(row[1], str) and not row[1].strip()):
+            value = None
+        else:
+            try:
+                value = float(row[1])
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=f"rows[{index}] 의 수위가 숫자가 아닙니다: {row[1]!r}") from exc
+            if not math.isfinite(value):
+                value = None
+        out.append((key, value))
+    return out
+
+
+@router.post(
+    "/regions/{region_id}/gauge/{station_id}/hourly",
+    summary="Upload / merge hourly levels of a station (for hosts that fetch WAMIS outside the container)",
+    description=(
+        "본문 `rows` [[YYYYMMDDHH, 수위 m], …] 를 `gauge/hourly/<지점>.json` 에 병합한다(같은 시각은 새 값, 빈 값은 기존 유지) — "
+        "`collect-hourly` 가 받는 것과 같은 저장 꼴이다. 컨테이너에서 외부(WAMIS)로 나갈 수 없는 설치에서 호스트의 "
+        "`scripts/refresh_feeds.py` 가 이 경로로 올린다. 값은 **원천 발표값 그대로** 올린다(기준면 변경 보정은 읽을 때 한다). "
+        "`station_id` 는 지점 id · 위성 위치 id · 원천 코드 어느 것이나 된다."
+    ),
+    responses={404: {"description": "모르는 지역"}, 422: {"description": "행 형식 오류 · 코드 없음"}},
+)
+async def upload_hourly(region_id: str, station_id: str, payload: HourlyUploadRequest, request: Request) -> dict[str, Any]:
+    _region_or_404(request, region_id)
+    registry = _regions(request)
+    station_id = registry.resolve_station_id(region_id, station_id)
+    rows = _parse_hourly_upload(payload.rows)
+    path = _station_file(registry, region_id, station_id)
+    existing = load_hourly(path)
+    # 코드·이름을 생략한 올리기가 파일에 이미 적힌 값을 지우지 않게 — 요청 > 지점 메타 > 기존 파일 순으로 채운다
+    name, code = payload.name, payload.code
+    try:
+        st = registry.load_series(region_id).station(station_id)
+        name = name or st.name
+        code = code or (st.source_code or None)
+    except StationNotFoundError:
+        pass
+    name = name or (existing or {}).get("station_name") or station_id
+    code = code or (existing or {}).get("source_code") or None
+    doc = merge_hourly(existing, rows, station={"id": station_id, "name": name, "code": code})
+    if not doc["n"]:
+        raise HTTPException(status_code=422, detail="올린 행에 유효한 수위가 하나도 없습니다")
+    await run_in_threadpool(save_hourly, path, doc)
+    return {
+        "region_id": region_id, "station_id": station_id, "n_rows": len(rows), "n_new": doc.get("n_new", 0),
+        "n_total": doc["n"], "period": doc["period"], "source_code": code,
+    }
+
+
+__all__ = ["HourlyCollectRequest", "HourlyStation", "HourlyUploadRequest", "build_hourly_collect_run", "fetch_hourly_rows", "load_hourly_corrected", "router"]
