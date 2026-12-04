@@ -181,6 +181,7 @@ class NeuralForecaster(GaugeForecaster):
         return ForecasterInfo(
             id=self._id, name=self._name, description=self._desc,
             hyperparameter_grid=self._grid, min_history_days=730,
+            uses_weather=True,  # 시퀀스 특징에 강수·기온이 들어간다(자료가 있을 때)
         )
 
     # -- 캐시 키: 같은 자료·같은 원점 집합·같은 하이퍼파라미터면 한 번만 학습 --

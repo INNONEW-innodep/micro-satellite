@@ -73,6 +73,34 @@ def _region_or_404(request: Request, region_id: str):
         raise HTTPException(status_code=404, detail=f"unknown region {region_id!r}") from exc
 
 
+def _station_key(request: Request, region_id: str, station_id: str) -> str:
+    """경로에 온 지점 표기를 실제 지점 id 로 — 지점 id · 위성 위치 id(daecheong) · 원천 코드(3008690) · 이름 모두 받는다."""
+
+    return _regions(request).resolve_station_id(region_id, station_id)
+
+
+def _alias(requested: str, resolved: str) -> dict[str, str] | None:
+    return {"requested": requested, "resolved": resolved} if requested != resolved else None
+
+
+def _unknown_station(request: Request, region_id: str, station_id: str) -> HTTPException:
+    """없는 지점 404 — 이 지역에서 부를 수 있는 이름을 같이 알려 준다."""
+
+    try:
+        index = _regions(request).station_index(region_id)
+    except RegionNotFoundError:
+        index = []
+    names = ", ".join(
+        item["id"] + (f"(={item['satellite_location']})" if item["satellite_location"] else "") for item in index[:40]
+    )
+    hint = (
+        f" — 이 지역의 지점: {names}. 지점 id · 위성 위치 id · 원천 관측소 코드 어느 것으로도 부를 수 있습니다"
+        if names
+        else " — 이 지역에는 수위 지점이 없습니다"
+    )
+    return HTTPException(status_code=404, detail=f"unknown station {station_id!r}{hint}")
+
+
 @router.get(
     "/gauge/forecasters",
     response_model=list[ForecasterDescription],
@@ -97,6 +125,7 @@ async def list_forecasters(request: Request) -> list[ForecasterDescription]:
             min_history_days=item.info.min_history_days,
             built_in=item.info.id in built_in_ids,
             uses_future_exog=item.info.uses_future_exog,
+            uses_weather=bool(getattr(item.info, "uses_weather", False)),
         )
         for item in registry.list()
     ]
@@ -751,11 +780,13 @@ async def gauge_series(
     end: Annotated[Date | None, Query()] = None,
 ) -> SeriesResponse:
     _region_or_404(request, region_id)
+    requested = station_id
+    station_id = _station_key(request, region_id, station_id)
     try:
         payload = _service(request).series_rows(region_id, station_id, start=start, end=end)
     except StationNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=f"unknown station {station_id!r}") from exc
-    return SeriesResponse(**payload)
+        raise _unknown_station(request, region_id, requested) from exc
+    return SeriesResponse(**payload, station_alias=_alias(requested, station_id))
 
 
 @router.post(
@@ -766,6 +797,7 @@ async def gauge_series(
 )
 async def gauge_series_upload(region_id: str, station_id: str, payload: SeriesUploadRequest, request: Request) -> StationInfo:
     _region_or_404(request, region_id)
+    station_id = _station_key(request, region_id, station_id)
     try:
         station = _regions(request).upsert_station_series(
             region_id, station_id, payload.rows, replace=payload.replace, station_meta=payload.station
@@ -792,6 +824,7 @@ async def gauge_series_upload_file(
     source: Annotated[str | None, Form()] = None,
 ) -> StationInfo:
     _region_or_404(request, region_id)
+    station_id = _station_key(request, region_id, station_id)
     raw = await file.read()
     if len(raw) > 50 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="파일이 50 MB를 넘습니다")
@@ -816,6 +849,7 @@ async def gauge_series_upload_file(
 )
 async def gauge_model(region_id: str, station_id: str, request: Request) -> dict[str, Any]:
     _region_or_404(request, region_id)
+    station_id = _station_key(request, region_id, station_id)
     try:
         return _service(request).station_detail(region_id, station_id)
     except ArtifactNotFoundError as exc:
@@ -839,19 +873,22 @@ async def gauge_forecast(
 ) -> ForecastResponse:
     _region_or_404(request, region_id)
     service = _service(request)
+    requested = station_id
+    station_id = _station_key(request, region_id, station_id)
     try:
         payload = await run_in_threadpool(
             service.forecast, region_id, station_id, as_of=as_of, horizon=horizon, history_days=history_days,
             forecaster_id=forecaster,
         )
     except StationNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=f"unknown station {station_id!r}") from exc
+        raise _unknown_station(request, region_id, requested) from exc
     except ArtifactNotFoundError as exc:
         raise HTTPException(status_code=404, detail=f"{station_id!r} 학습 산출물이 없습니다 — POST /gauge/train") from exc
     except KeyError as exc:
         raise HTTPException(status_code=422, detail=str(exc.args[0] if exc.args else exc)) from exc
     except (ValueError, IndexError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    payload["station_alias"] = _alias(requested, station_id)
     return ForecastResponse(**payload)
 
 
@@ -869,10 +906,12 @@ async def gauge_forecast_compare(
 ) -> dict[str, Any]:
     _region_or_404(request, region_id)
     service = _service(request)
+    requested = station_id
+    station_id = _station_key(request, region_id, station_id)
     try:
         return await run_in_threadpool(service.forecast_compare, region_id, station_id, as_of=as_of, horizon=horizon)
     except StationNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=f"unknown station {station_id!r}") from exc
+        raise _unknown_station(request, region_id, requested) from exc
     except ArtifactNotFoundError as exc:
         raise HTTPException(status_code=404, detail=f"{station_id!r} 학습 산출물이 없습니다") from exc
     except (ValueError, IndexError) as exc:
@@ -892,6 +931,7 @@ async def gauge_backtest(
     horizon: Annotated[int, Query(ge=1, le=90)] = 7,
 ) -> BacktestResponse:
     _region_or_404(request, region_id)
+    station_id = _station_key(request, region_id, station_id)
     try:
         payload = _service(request).backtest(region_id, station_id, horizon)
     except ArtifactNotFoundError as exc:

@@ -3,19 +3,49 @@
 from __future__ import annotations
 
 import math
+import os
 from datetime import date as Date
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
 
+from .datum import level_reference
 from .forecasters import DailySeries, ForecasterRegistry
 from .regions import GaugeSeriesSet, RegionRecord, RegionRegistry, StationNotFoundError
 from .training import Split, load_artifacts, origins_for_targets, series_range, validate_split
 import json  # noqa: E402
 
 SIGMA_Z = (1.0, 2.0)
+
+# 기상 자료가 출발일보다 이 일수 넘게 뒤처지면, 기상을 입력으로 쓰는 모델 대신 기상을 쓰지 않는 검증 차순위 모델로 계산한다.
+# (기상청 ASOS 일 자료는 다음 날 오전에 나오므로 1~2일 차이는 정상 운영 범위)
+WEATHER_STALE_DAYS_DEFAULT = 3
+# 수위 자료 마지막 날이 오늘(KST)보다 이 일수 넘게 뒤처지면 응답 data_freshness.stale 을 켠다(계산은 막지 않는다).
+DATA_STALE_DAYS_DEFAULT = 3
+# 한 모델이 값을 못 내는 것이 전망 전체를 막지 않게, 예측 호출에서 받아 넘기는 예외
+PREDICT_ERRORS = (KeyError, ValueError, IndexError, FloatingPointError, np.linalg.LinAlgError)
+
+FALLBACK_REASON_KO = {
+    "weather_stale": "기상 자료가 뒤처져 기상을 쓰지 않는 모델로 대체",
+    "non_finite": "고른 모델이 이 출발일에서 값을 내지 못해 대체",
+    "error": "고른 모델이 입력 문제로 계산하지 못해 대체",
+}
+
+
+def _env_days(name: str, default: int) -> int:
+    """일수 임계값을 환경변수에서 읽는다 — 비었거나 숫자가 아니면 기본값."""
+
+    try:
+        return max(0, int(str(os.getenv(name, "") or default).strip()))
+    except ValueError:
+        return default
+
+
+def _today_kst() -> Date:
+    return (datetime.now(timezone.utc) + timedelta(hours=9)).date()
 
 
 def _iso_date(value: Any) -> str:
@@ -274,6 +304,108 @@ class GaugeForecastService:
             },
         }
 
+    # --- 대체 모델 ----------------------------------------------------------------
+
+    def _uses_weather(self, forecaster_id: str) -> bool:
+        try:
+            return bool(getattr(self.forecasters.get(forecaster_id).info, "uses_weather", False))
+        except KeyError:
+            return False
+
+    def _ranked_families(self, block: Mapping[str, Any], params_key: str) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+        """한 예측일수 블록의 계열을 검증 성적(연도별 폴드 persistence 대비 MSE 비율 평균, 작을수록 좋음) 순으로.
+
+        모델을 고를 때 쓴 것과 같은 검증 값만 본다 — 시험 구간이나 그 뒤 실측은 순서에 쓰지 않는다.
+        파라미터가 저장돼 있지 않거나 이 서버에 등록되지 않은 계열, 기준선은 뺀다.
+        """
+
+        families = block.get("families") or {}
+        family_params = block.get("family_params") or {}
+        ranked: list[tuple[float, str, dict[str, Any], dict[str, Any]]] = []
+        for fid, family in families.items():
+            ratio = (family.get("val") or {}).get("ratio_vs_persistence_mean")
+            params = (family_params.get(fid) or {}).get(params_key)
+            if ratio is None or params is None:
+                continue
+            try:
+                if self.forecasters.get(fid).info.is_baseline:
+                    continue
+            except KeyError:
+                continue
+            ranked.append((float(ratio), str(fid), params, family))
+        ranked.sort(key=lambda item: (item[0], item[1]))
+        return [(fid, params, family) for _, fid, params, family in ranked]
+
+    def _predict_with_fallback(
+        self,
+        block: Mapping[str, Any],
+        params_key: str,
+        series: DailySeries,
+        origin_index: int,
+        h: int,
+        *,
+        weather_stale: bool,
+        enabled: bool,
+        load_shared: Any,
+    ) -> tuple[float, str, str | None, str | None, float]:
+        """검증에서 고른 모델로 예측하되, 못 쓰는 상황이면 검증 차순위 모델로 넘긴다.
+
+        돌려주는 것: (예측값, 쓴 모델 id, 대체 사유 | None, 사유 설명 | None, 밴드 배율).
+        대체 사유 — ``weather_stale``: 기상 자료가 뒤처졌는데 고른 모델이 기상을 입력으로 쓴다(기상을 안 쓰는 계열 중 검증 최상으로).
+        ``non_finite``: 고른 모델이 유한한 값을 못 낸다. ``error``: 고른 모델이 입력 문제로 예외를 냈다.
+        어느 후보도 값을 못 내면 예전 동작 그대로 — 고른 모델이 예외였으면 그 예외를 다시 올리고, 아니면 빈 값(NaN).
+        """
+
+        selected_id = str(block["forecaster_id"])
+        selected = (selected_id, block[params_key], None)
+        if not enabled:
+            value = float(self.forecasters.get(selected_id).predict(series, np.array([origin_index]), h, selected[1])[0])
+            return value, selected_id, None, None, 1.0
+        ranked = [item for item in self._ranked_families(block, params_key) if item[0] != selected_id]
+        avoid_weather = weather_stale and self._uses_weather(selected_id)
+        if avoid_weather:
+            plain = [item for item in ranked if not self._uses_weather(item[0])]
+            rest = [item for item in ranked if self._uses_weather(item[0])]
+            order = plain + [selected] + rest if plain else [selected] + rest
+            avoid_weather = bool(plain)
+        else:
+            order = [selected] + ranked
+        selected_error: Exception | None = None
+        selected_tried = False
+        selected_rmse = ((block.get("val") or {}).get("rmse"))
+        for fid, params, family in order:
+            load_shared(fid)
+            try:
+                value = float(self.forecasters.get(fid).predict(series, np.array([origin_index]), h, params)[0])
+            except PREDICT_ERRORS as exc:
+                if fid == selected_id:
+                    selected_error, selected_tried = exc, True
+                continue
+            if fid == selected_id:
+                selected_tried = True
+            if not math.isfinite(value):
+                continue
+            if fid == selected_id:
+                return value, fid, None, None, 1.0
+            if avoid_weather and not selected_tried:
+                reason = "weather_stale"
+                detail = "기상 자료가 뒤처져 기상을 쓰지 않는 검증 차순위 모델로 계산"
+            elif selected_error is not None:
+                reason = "error"
+                detail = f"검증에서 고른 모델이 계산하지 못해 차순위 모델로 계산 — {selected_error}"
+            else:
+                reason = "non_finite"
+                detail = "검증에서 고른 모델이 이 출발일에서 값을 내지 못해 차순위 모델로 계산"
+            # 밴드 폭은 대체 계열의 검증 RMSE 에 맞춘다(근사) — 고른 모델의 잔차 분포를 그 비율로 늘리거나 줄인다
+            family_rmse = ((family or {}).get("val") or {}).get("rmse")
+            scale = 1.0
+            if isinstance(family_rmse, (int, float)) and isinstance(selected_rmse, (int, float)) and selected_rmse > 0:
+                scale = float(family_rmse) / float(selected_rmse)
+            return value, fid, reason, detail, scale
+        if selected_error is not None:
+            raise selected_error
+        return float("nan"), selected_id, None, None, 1.0
+
     # --- 전망 --------------------------------------------------------------------
 
     def forecast(
@@ -331,6 +463,33 @@ class GaugeForecastService:
                     self.forecasters.get(fid).import_shared(shared_blobs)
                 except KeyError:
                     continue
+            shared_loaded = set(holders)
+        else:
+            shared_loaded = set()
+
+        def load_shared(fid: str) -> None:
+            """대체 후보 계열의 공유 파라미터를 필요할 때만 올린다."""
+
+            if not shared_blobs or fid in shared_loaded:
+                return
+            shared_loaded.add(fid)
+            try:
+                self.forecasters.get(fid).import_shared(shared_blobs)
+            except KeyError:
+                pass
+
+        # 기상 자료가 출발일보다 얼마나 뒤처졌는지 — 관측 기상의 마지막 날 기준(예보로 붙인 날은 세지 않는다)
+        weather_last_text = series_set.meta.get("weather_last_observed")
+        weather_lag_days: int | None = None
+        if weather_last_text:
+            try:
+                weather_lag_days = int((origin_date - np.datetime64(str(weather_last_text)[:10], "D")) / np.timedelta64(1, "D"))
+            except ValueError:
+                weather_lag_days = None
+        weather_stale_after = _env_days("GAUGE_WEATHER_STALE_DAYS", WEATHER_STALE_DAYS_DEFAULT)
+        weather_stale = weather_lag_days is not None and weather_lag_days > weather_stale_after
+        # 대체는 운영 전망(검증 구간 뒤의 출발일)에만 건다 — 학습·검증 구간 안의 이른 출발일은 예전처럼 빈 값과 안내를 그대로 보여 준다
+        fallback_enabled = not in_sample
         adhoc: dict[int, dict[str, Any]] = {}
         if chosen:
             info = self.forecasters.get(chosen).info  # KeyError → 라우터가 422
@@ -363,13 +522,21 @@ class GaugeForecastService:
                 forecaster = self.forecasters.get(chosen)
                 params = adhoc[h]
                 model_used = chosen
+            selected_id = block["forecaster_id"]
+            fallback_reason: str | None = None
+            fallback_detail: str | None = None
+            band_scale = 1.0
+            if chosen:
+                pred = float(forecaster.predict(series, np.array([origin_index]), h, params)[0])
             else:
-                forecaster = self.forecasters.get(block["forecaster_id"])
-                params = block[params_key]
-                model_used = block["forecaster_id"]
-            pred = float(forecaster.predict(series, np.array([origin_index]), h, params)[0])
+                pred, model_used, fallback_reason, fallback_detail, band_scale = self._predict_with_fallback(
+                    block, params_key, series, origin_index, h,
+                    weather_stale=weather_stale, enabled=fallback_enabled, load_shared=load_shared,
+                )
             residual = block.get("residual_val") or {}
             sigma = residual.get("sigma")
+            if sigma is not None and band_scale != 1.0:
+                sigma = float(sigma) * band_scale
             target_date = origin_date + np.timedelta64(h, "D")
             truth: float | None = None
             if target_date <= full.dates[-1]:
@@ -380,10 +547,13 @@ class GaugeForecastService:
                 "target_date": str(target_date),
                 "forecast_m": pred if math.isfinite(pred) else None,
                 "forecaster_id": model_used,
+                "selected_forecaster_id": selected_id if not chosen else model_used,
+                "fallback_reason": fallback_reason,
+                "fallback_detail_ko": fallback_detail,
                 "persistence_reference_m": float(series.filled[origin_index]),
                 "sigma_m": sigma,
-                "q05_m": (pred + residual["q05"]) if residual.get("q05") is not None and math.isfinite(pred) else None,
-                "q95_m": (pred + residual["q95"]) if residual.get("q95") is not None and math.isfinite(pred) else None,
+                "q05_m": (pred + residual["q05"] * band_scale) if residual.get("q05") is not None and math.isfinite(pred) else None,
+                "q95_m": (pred + residual["q95"] * band_scale) if residual.get("q95") is not None and math.isfinite(pred) else None,
                 "observed_m": truth,
                 "error_m": (truth - pred) if truth is not None and math.isfinite(pred) else None,
             }
@@ -436,9 +606,85 @@ class GaugeForecastService:
                      "지역에 기상청 단기예보 파일이 없어 원점 이후 강수를 0(비 없음)으로 두었습니다 — POST /regions/{id}/weather/forecast-collect 로 받으세요.")
                 ),
             }
+        # 2026-12-04: 대체 모델·자료 신선도·기상 자료 상태·수위 기준을 응답에 싣는다(연계 화면이 값의 조건을 알 수 있게)
+        fallback_steps = [s for s in steps if s.get("fallback_reason")]
+        fallback_reasons = sorted({s["fallback_reason"] for s in fallback_steps})
+        fallback = {
+            "applied": bool(fallback_steps),
+            "n_steps": len(fallback_steps),
+            "reasons": fallback_reasons,
+            "by_horizon": {
+                str(s["horizon"]): {"selected": s["selected_forecaster_id"], "used": s["forecaster_id"], "reason": s["fallback_reason"]}
+                for s in fallback_steps
+            },
+            "note_ko": (
+                "예측일수 {n}개에서 검증에서 고른 모델 대신 검증 성적이 그다음으로 좋은 모델로 계산했습니다 — {why}. "
+                "대체 모델도 같은 학습에서 같은 규칙으로 적합한 것이며, 밴드 폭은 그 모델의 검증 RMSE 에 맞춘 근사입니다.".format(
+                    n=len(fallback_steps), why=" · ".join(FALLBACK_REASON_KO.get(r, r) for r in fallback_reasons)
+                )
+                if fallback_steps
+                else None
+            ),
+        }
+        last_observed = full.dates[-1]
+        today = _today_kst()
+        data_stale_after = _env_days("GAUGE_DATA_STALE_DAYS", DATA_STALE_DAYS_DEFAULT)
+        age_days = int((np.datetime64(today.isoformat(), "D") - last_observed) / np.timedelta64(1, "D"))
+        lag_to_requested = (
+            int((requested_origin - last_observed) / np.timedelta64(1, "D")) if as_of_clamped and requested_origin is not None else 0
+        )
+        data_freshness = {
+            "last_observed": str(last_observed),
+            "today_kst": today.isoformat(),
+            "age_days": age_days,
+            "stale_after_days": data_stale_after,
+            "stale": age_days > data_stale_after,
+            "lag_to_requested_days": lag_to_requested,
+            "note_ko": (
+                f"수위 자료가 {last_observed} 까지입니다(오늘 {today.isoformat()} 기준 {age_days}일 전). "
+                "자료를 갱신해야 최근 날짜에서 전망이 출발합니다 — 호스트에서 scripts/refresh_feeds.py 를 실행하거나 "
+                "POST /regions/{id}/gauge/collect · POST /regions/{id}/gauge/{station}/series 로 채우세요."
+                if age_days > data_stale_after
+                else f"수위 자료가 {last_observed} 까지 들어와 있습니다."
+            ),
+        }
+        selected_ids = sorted({s["selected_forecaster_id"] for s in steps if s.get("selected_forecaster_id")})
+        weather_users = [fid for fid in selected_ids if self._uses_weather(fid)]
+        weather_fallback = "weather_stale" in fallback_reasons
+        if not weather_last_text:
+            weather_note = "이 지역에는 기상 자료가 없습니다 — 기상을 입력으로 쓰지 않는 모델만 계산됩니다."
+        elif weather_stale and weather_users:
+            weather_note = (
+                f"기상 자료가 {weather_last_text} 까지라 출발일 {origin_date} 보다 {weather_lag_days}일 뒤처져 있습니다. "
+                + ("기상을 쓰는 모델(" + ", ".join(weather_users) + ") 대신 기상을 쓰지 않는 검증 차순위 모델로 계산했습니다. "
+                   if weather_fallback else
+                   "기상을 쓰는 모델(" + ", ".join(weather_users) + ")을 바꿀 수 있는 계열이 없어 그대로 계산했습니다(최근 강수는 0 으로 들어갑니다). ")
+                + "기상 자료를 갱신하면 원래 모델로 돌아갑니다."
+            )
+        elif weather_stale:
+            weather_note = (
+                f"기상 자료가 {weather_last_text} 까지라 출발일보다 {weather_lag_days}일 뒤처져 있지만, "
+                "이 전망에 고른 모델은 기상을 입력으로 쓰지 않아 영향이 없습니다."
+            )
+        else:
+            weather_note = f"기상 자료가 {weather_last_text} 까지 들어와 있습니다."
+        weather_feed = {
+            "available": bool(weather_last_text),
+            "last_observed": weather_last_text,
+            "lag_days": weather_lag_days,
+            "stale_after_days": weather_stale_after,
+            "stale": bool(weather_stale),
+            "used_by_selected_models": weather_users,
+            "fallback_applied": weather_fallback,
+            "note_ko": weather_note,
+        }
         return {
             "region_id": region_id,
             "station": station.to_dict() | {"model_trained": True},
+            "level_reference": level_reference(station.datum),
+            "data_freshness": data_freshness,
+            "weather_feed": weather_feed,
+            "fallback": fallback,
             "as_of": str(origin_date),
             "requested_as_of": None if requested_origin is None else str(requested_origin),
             "as_of_clamped": bool(as_of_clamped),
@@ -751,4 +997,7 @@ class GaugeForecastService:
         if end:
             rows = [r for r in rows if str(r["date"]) <= end.isoformat()]
         trained = (self.artifacts_dir(region_id) / f"{station.id}.json").is_file()
-        return {"region_id": region_id, "station": station.to_dict() | {"model_trained": trained}, "rows": rows, "n": len(rows)}
+        return {
+            "region_id": region_id, "station": station.to_dict() | {"model_trained": trained}, "rows": rows, "n": len(rows),
+            "level_reference": level_reference(station.datum),
+        }

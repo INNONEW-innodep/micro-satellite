@@ -17,6 +17,7 @@ class ForecasterDescription(BaseModel):
     min_history_days: int
     built_in: bool = True
     uses_future_exog: bool = False
+    uses_weather: bool = False  # 원점 이전 기상 관측(강수·기온)을 입력으로 쓰는 모델
 
 
 class ExperimentsResponse(BaseModel):
@@ -96,6 +97,9 @@ class SeriesResponse(BaseModel):
     station: StationInfo
     rows: list[SeriesRow]
     n: int
+    # 2026-12-04: 값의 기준(EL.m 환산·현재 발표값과의 차)과, 경로에 다른 표기(위성 위치 id·코드)로 왔을 때의 실제 지점 id
+    level_reference: dict[str, Any] | None = None
+    station_alias: dict[str, str] | None = None
 
 
 class SplitSpec(BaseModel):

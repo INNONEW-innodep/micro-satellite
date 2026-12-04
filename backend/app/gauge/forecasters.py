@@ -327,6 +327,9 @@ class ForecasterInfo:
     # True면 원점 **이후**의 외생 입력(미래 강수 등)을 특징으로 쓴다. 실측을 예보로 간주하는 '완전 예보 가정'
     # 실험용이며, 명시적으로 허용하지 않는 한 배포 후보 풀(ForecasterRegistry.candidates)에서 제외된다.
     uses_future_exog: bool = False
+    # True면 원점 **이전**의 기상 관측(강수·기온)을 특징으로 쓴다 — 기상 자료가 낡으면 이 모델의 입력이 비게 된다.
+    # 서비스는 이 표시로 '기상 미갱신 → 기상을 쓰지 않는 계열로 대체'를 판단한다(2026-12-04).
+    uses_weather: bool = False
 
 
 class GaugeForecaster(ABC):
@@ -516,6 +519,7 @@ class RidgeARXForecaster(RidgeARForecaster):
 
     info = ForecasterInfo(
         id="ridge_arx",
+        uses_weather=True,
         name="릿지 자기회귀 + 기상 (AR-X)",
         description=(
             "ridge_ar 특징 + 원점 이전 강수 1·3·7·30일 합(log1p)·7일 평균기온·기온 편차. delta/level 모드. "
@@ -555,6 +559,7 @@ class RidgeARXFutureForecaster(RidgeARXForecaster):
 
     info = ForecasterInfo(
         id="ridge_arx_future",
+        uses_weather=True,
         name="릿지 AR + 강수 예보 (완전 예보 가정)",
         description=(
             "ridge_arx 특징 + 원점 이후 강수 합·일 최대(log1p). future_days=3 은 3일치, 'all' 은 목표일까지 전부. "
@@ -628,6 +633,7 @@ class RidgeARXSeasonForecaster(RidgeARXForecaster):
 
     info = ForecasterInfo(
         id="ridge_arx_season",
+        uses_weather=True,
         name="릿지 AR-X 계절 분리 (홍수기 전용 + 댐 운영)",
         description=(
             "ridge_arx 특징 + 댐 총방류·유입·저수위(지역에 댐 일자료가 있을 때)를 홍수기(6~9월)·비홍수기 두 모델로 나눠 적합. "
@@ -713,6 +719,7 @@ class RidgeARXSeasonFutureForecaster(RidgeARXSeasonForecaster):
 
     info = ForecasterInfo(
         id="ridge_arx_season_future",
+        uses_weather=True,
         name="릿지 AR-X 계절 분리 + 3일 강수 예보",
         description=(
             "ridge_arx_season 특징 + 원점 이후 3일 강수 합·일 최대(log1p). 학습·평가는 실측 미래 강수(완전 예보 상한), "
@@ -931,6 +938,7 @@ class EnsembleForecaster(GaugeForecaster):
 
     info = ForecasterInfo(
         id="ensemble_mean",
+        uses_weather=True,
         name="계열 앙상블 평균",
         description=(
             "릿지 자기회귀(level·delta)·계절편차 자기회귀·평균 회귀(365일)·유사사례 k-NN 다섯 구성원의 "

@@ -303,3 +303,29 @@ def test_builtin_datum_files_parse_and_leave_training_period_untouched(tmp_path:
     assert gupo.datum["n_corrected"] == 0 and gupo.datum["shifts"][0]["check"] == "not_reached"
     assert series_set.raw_rows["구포대교"] == [dict(r) for r in stored["series"]["구포대교"]]
     assert gupo.period[1] == "2024-12-31"
+
+
+@needs_busan
+def test_builtin_busan_forecast_stays_in_model_reference_after_2026_upload(tmp_path: Path) -> None:
+    """구포대교에 2026년 발표값(+10.41 m)을 그대로 올려도 이력·전망이 2 m 대에 머문다(문제 3 의 재현과 해소)."""
+
+    settings = Settings(result_dir=tmp_path / "results", regions_dir=REAL_REGIONS_DIR, regions_user_dir=tmp_path / "user",
+                        gauge_forecaster_plugins=PLUGIN_SPECS)
+    client = TestClient(create_app(settings))
+    rows = _published(dt.date(2025, 1, 1), dt.date(2026, 3, 31), level=2.36)
+    uploaded = client.post("/api/v1/regions/nakdong_busan/gauge/gupo/series", json={"rows": rows, "replace": False, "station": {}})
+    assert uploaded.status_code == 200, uploaded.text
+    series = client.get("/api/v1/regions/nakdong_busan/gauge/gupo/series", params={"start": "2025-12-25", "end": "2026-01-05"}).json()
+    assert [r["date"] for r in series["rows"]][0] == "2025-12-25" and all(2.3 < r["water_level_m"] < 2.45 for r in series["rows"])
+    assert series["level_reference"]["kind"] == "staff_gauge" and series["level_reference"]["published_offset_m"] == 10.41
+    assert series["level_reference"]["to_el_offset_m"] == pytest.approx(-1.569)
+    assert series["station_alias"] == {"requested": "gupo", "resolved": "구포대교"}
+    forecast = client.get("/api/v1/regions/nakdong_busan/gauge/2022680/forecast", params={"as_of": "2026-03-31", "horizon": 30}).json()
+    assert forecast["as_of"] == "2026-03-31" and forecast["as_of_clamped"] is False
+    values = [s["forecast_m"] for s in forecast["steps"]]
+    assert len(values) == 30 and all(v is not None and 1.5 < v < 3.5 for v in values)  # 보정이 없으면 12 m 대에서 출발한다
+    assert forecast["level_reference"]["applied_offset_latest_m"] == 10.41
+    assert forecast["station"]["datum"]["shifts"][0]["check"] == "confirmed"
+    # 이웃 지점(기준면 변경 없음)은 보정 기록이 '이력 없음'이다
+    hupo = client.get("/api/v1/regions/nakdong_busan/gauge/hupo/forecast", params={"as_of": "2024-06-01", "horizon": 3}).json()
+    assert hupo["level_reference"]["published_offset_m"] == 0.0 and hupo["level_reference"]["to_el_offset_m"] == pytest.approx(-0.985)
