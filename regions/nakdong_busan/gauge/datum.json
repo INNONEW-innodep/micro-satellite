@@ -1,0 +1,78 @@
+{
+  "schema": "watercast.gauge.datum/1",
+  "region_id": "nakdong_busan",
+  "updated_at": "2026-12-04",
+  "note_ko": "수위표 기준면(영점표고) 설정 — 발표값(WAMIS)을 모델이 학습한 기준으로 되돌릴 때 쓴다. 규약은 regions/README.md '기준면(datum)' 절. 영점표고는 2026-12-04 WAMIS wl_obsinfo(gdt) 값이고, 기준면이 바뀐 지점의 변경 전 영점표고는 '현재 값 + 단차'로 구했다.",
+  "stations": {
+    "구포대교": {
+      "source_code": "2022680",
+      "reference": {
+        "kind": "staff_gauge",
+        "zero_elevation_el_m": -1.569,
+        "zero_elevation_current_el_m": -11.979,
+        "note_ko": "모델 기준 = 2025년까지의 수위표 눈금. 변경 전 영점표고 -1.569 EL.m 는 현재 영점표고 -11.979 에 단차 10.41 을 더한 값(고시값 확인 전)."
+      },
+      "shifts": [
+        {
+          "effective_from": "2026-01-01T00:00",
+          "offset_m": 10.41,
+          "estimated": false,
+          "basis_ko": "WAMIS 시 자료 2025-12-31 23시 2.38 m → 24시(2026-01-01 00시) 12.79 m. 월평균 2025-12 2.376 m → 2026-01 12.757 m. 이웃 호포대교는 같은 기간 1.75~1.80 m 로 변화 없음."
+        }
+      ]
+    },
+    "삼랑진교": {
+      "source_code": "2022610",
+      "reference": {
+        "kind": "staff_gauge",
+        "zero_elevation_el_m": -0.921,
+        "zero_elevation_current_el_m": -14.721,
+        "note_ko": "모델 기준 = 2025년까지의 수위표 눈금. 변경 전 영점표고 -0.921 EL.m 는 현재 영점표고 -14.721 에 단차 13.80 을 더한 값(고시값 확인 전)."
+      },
+      "shifts": [
+        {
+          "effective_from": "2026-01-01T00:00",
+          "offset_m": 13.8,
+          "estimated": false,
+          "basis_ko": "WAMIS 시 자료 2025-12-31 23시 1.64 m → 24시(2026-01-01 00시) 15.44 m."
+        }
+      ]
+    },
+    "호포대교": {
+      "source_code": "2022670",
+      "reference": {
+        "kind": "staff_gauge",
+        "zero_elevation_el_m": -0.985,
+        "note_ko": "2025~2026 자료에 기준면 변경 없음."
+      },
+      "shifts": []
+    },
+    "정천교": {
+      "source_code": "2022685",
+      "reference": {
+        "kind": "staff_gauge",
+        "zero_elevation_el_m": -2.077,
+        "note_ko": "2025~2026 자료에 기준면 변경 없음."
+      },
+      "shifts": []
+    },
+    "양산교": {
+      "source_code": "2022660",
+      "reference": {
+        "kind": "staff_gauge",
+        "zero_elevation_el_m": 4.258,
+        "note_ko": "2025~2026 자료에 기준면 변경 없음."
+      },
+      "shifts": []
+    },
+    "낙동강하구언(내)": {
+      "source_code": "2022696",
+      "reference": {
+        "kind": "staff_gauge",
+        "zero_elevation_el_m": 0.0,
+        "note_ko": "영점표고 0 — 값이 곧 EL.m. 2025~2026 자료에 기준면 변경 없음."
+      },
+      "shifts": []
+    }
+  }
+}

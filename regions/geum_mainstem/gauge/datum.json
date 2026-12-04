@@ -1,0 +1,25 @@
+{
+  "schema": "watercast.gauge.datum/1",
+  "region_id": "geum_mainstem",
+  "updated_at": "2026-12-04",
+  "note_ko": "수위표 기준면(영점표고) 설정 — 발표값(WAMIS)을 모델이 학습한 기준으로 되돌릴 때 쓴다. 규약은 regions/README.md '기준면(datum)' 절. 이 파일에 없는 지점은 2025~2026 자료에서 기준면 변경이 보이지 않았다.",
+  "stations": {
+    "금강교": {
+      "source_code": "3012620",
+      "reference": {
+        "kind": "staff_gauge",
+        "zero_elevation_el_m": 5.643,
+        "zero_elevation_current_el_m": 3.623,
+        "note_ko": "모델 기준 = 2025년까지의 수위표 눈금. 변경 전 영점표고 5.643 EL.m 는 현재 영점표고 3.623 에 단차 2.02 를 더한 값(고시값 확인 전)."
+      },
+      "shifts": [
+        {
+          "effective_from": "2026-01-01T01:00",
+          "offset_m": 2.02,
+          "estimated": false,
+          "basis_ko": "WAMIS 시 자료 2025-12-31 24시(2026-01-01 00시) 0.46 m → 2026-01-01 01시 2.48 m. 2025-12-31 일값(0.46)에는 새 기준이 섞이지 않았다."
+        }
+      ]
+    }
+  }
+}

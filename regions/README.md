@@ -17,6 +17,7 @@
 regions/<region_id>/
   region.json          # 지역 정의 (아래 스키마)
   gauge/series.json    # 지점별 일 수위 (watercast.gauge.series/1)
+  gauge/datum.json     # (선택) 수위표 기준면 설정 (watercast.gauge.datum/1) — 아래 '기준면(datum)' 절
   models/gauge/        # 학습 산출물 — 지점별 <station>.json + evaluation.json
 ```
 
@@ -83,6 +84,54 @@ API 는 `GET /api/v1/regions/{id}` 의 `satellite_locations` 와 `GET .../satell
 - 지점 추가는 `POST /api/v1/regions/{region_id}/gauge/{station_id}/series`(CSV 또는 JSON)로도 된다.
 - 예측 모델은 지점×예측일수마다 **검증 연도에서 고른 뒤 시험 연도에서 보고**한다.
   `persistence`(직전값 유지)는 skill 기준선으로만 계산하고 선택 대상에서 제외한다.
+
+## 기준면(datum) — `gauge/datum.json`
+
+환경부 수위관측소는 **수위표 읽음값**을 발표한다(해발 수위 EL.m = 읽음값 + 영점표고). 관측소 영점표고가 바뀌면
+발표값이 하루아침에 몇 m 옮겨 간다. 모델은 바뀌기 전 기준으로 학습됐으므로, 바뀐 뒤 값을 그대로 이어 붙이면
+전망이 그만큼 어긋난다. 이 파일이 그 단차를 적어 두는 곳이다.
+
+```json
+{
+  "schema": "watercast.gauge.datum/1",
+  "stations": {
+    "구포대교": {
+      "source_code": "2022680",
+      "reference": {"kind": "staff_gauge", "zero_elevation_el_m": -1.569, "zero_elevation_current_el_m": -11.979},
+      "shifts": [{"effective_from": "2026-01-01T00:00", "offset_m": 10.41, "estimated": false, "basis_ko": "근거"}]
+    }
+  }
+}
+```
+
+- `reference.kind`: `staff_gauge`(수위표 읽음값) 또는 `elevation`(값이 곧 EL.m — 댐 저수위 등).
+  `zero_elevation_el_m` 은 **모델 기준**(바뀌기 전)의 영점표고, `zero_elevation_current_el_m` 은 지금 WAMIS `wl_obsinfo` 의 `gdt`.
+- `shifts[]`: `effective_from`(관측 시각, `YYYY-MM-DDTHH:MM`) 이후 발표값이 `offset_m` 만큼 옮겨 갔다(발표값 − 모델 기준값).
+  값을 시 자료가 아니라 일 자료 차이로 잡았으면 `estimated: true`.
+- **저장 파일은 발표값 그대로 둔다.** 보정은 읽을 때 한다 — 일 자료는 `RegionRegistry.load_series`, 시 자료는 시 단위 전망 직전.
+  그래서 예측·학습·평가·이력 응답이 전부 **모델 기준** 한 줄에 놓인다.
+- 일 수위는 그날 01시~다음날 00시 24개의 평균이라, 변경 시각이 `2026-01-01T00:00` 이면 2025-12-31 일값에 새 기준이 1/24 섞인다
+  (구포대교 2.8188 = 2.3850 + 10.41/24). 날짜별 보정량 = `offset_m × (그날 24개 시각 중 변경 이후 개수)/24`.
+- 이미 보정된 자료를 올렸을 때 두 번 빼지 않도록, 변경 시각 앞뒤 며칠의 중앙값 차가 설정값의 절반에 못 미치면 적용하지 않는다.
+  판정은 `GET /api/v1/regions/{id}/feeds` 의 `gauge.stations[].datum.shifts[].check`:
+  `confirmed`(단차 확인·보정) · `absent`(단차 없음·미적용) · `unverified`(앞뒤 자료 부족) · `not_reached`(자료가 변경 시각 전).
+- 응답의 `level_reference` 가 환산값을 준다: `to_el_offset_m`(예측값 + 이 값 = EL.m), `published_offset_m`(예측값 + 이 값 = 지금 WAMIS 발표값).
+- 사용자 사본(`REGIONS_USER_DIR/<id>/gauge/datum.json`)이 있으면 그것이, 없으면 내장 파일이 쓰인다. `region.json` 에 넣지 않은 이유:
+  사용자 사본의 매니페스트가 내장 것을 통째로 가리므로 앱 묶음만 교체하는 갱신(`update_app.sh`)으로는 새 설정이 닿지 않는다.
+- 새 단차를 찾는 법: `GET …/feeds` 의 `suspect_steps`(설정에 없는 수준 이동 의심), `scripts/refresh_feeds.py` 의 영점표고 대조
+  (`datum` 항목이 `changed` 면 WAMIS 영점표고가 설정과 다르다). 확인되면 이 파일에 `shifts` 를 더한다 — 재학습은 필요 없다.
+
+2026-12-04 기준 내장 설정(2026-01-01 부터 WAMIS 발표 기준이 바뀐 지점):
+
+| 지역 | 지점(코드) | 단차 m | 변경 시각 | 현재 영점표고 EL.m | 비고 |
+|---|---|---|---|---|---|
+| `nakdong_busan` | 구포대교(2022680) | +10.41 | 2026-01-01T00:00 | −11.979 | 시 자료 23시 2.38 → 24시 12.79 |
+| `nakdong_busan` | 삼랑진교(2022610) | +13.80 | 2026-01-01T00:00 | −14.721 | 시 자료 1.64 → 15.44 |
+| `geum_mainstem` | 금강교(3012620) | +2.02 | 2026-01-01T01:00 | 3.623 | |
+| `seomjin_river` | 읍내리(4009665) | +0.98 | 2026-01-01T00:00 | −7.163 | 일 자료로 잡은 추정값(`estimated`) |
+
+변경 전 영점표고(`zero_elevation_el_m`)는 '현재 값 + 단차'로 구한 값이며 고시값과 대조하지 않았다.
+학습 구간(2015~2024) 안의 예전 기준면 이동(아래 '자료 주의점')은 그대로 두었다 — 학습·검증·시험 수치가 이미 그 자료에서 나왔기 때문이다.
 
 ## `satellite/scenes.json`
 

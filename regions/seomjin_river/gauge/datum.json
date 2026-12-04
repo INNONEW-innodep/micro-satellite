@@ -1,0 +1,25 @@
+{
+  "schema": "watercast.gauge.datum/1",
+  "region_id": "seomjin_river",
+  "updated_at": "2026-12-04",
+  "note_ko": "수위표 기준면(영점표고) 설정 — 발표값(WAMIS)을 모델이 학습한 기준으로 되돌릴 때 쓴다. 규약은 regions/README.md '기준면(datum)' 절. 이 파일에 없는 지점은 2025~2026 자료에서 기준면 변경이 보이지 않았다.",
+  "stations": {
+    "읍내리": {
+      "source_code": "4009665",
+      "reference": {
+        "kind": "staff_gauge",
+        "zero_elevation_el_m": -6.183,
+        "zero_elevation_current_el_m": -7.163,
+        "note_ko": "감조 지점. 모델 기준 = 2025년까지의 수위표 눈금. 단차와 변경 전 영점표고(-6.183 = 현재 -7.163 + 0.98)는 추정값이다(불확도 약 ±0.05 m)."
+      },
+      "shifts": [
+        {
+          "effective_from": "2026-01-01T00:00",
+          "offset_m": 0.98,
+          "estimated": true,
+          "basis_ko": "조석 때문에 한 시각 차로는 못 읽는다. 썰물 저점 5.47 m 직후 6.13 m 로 뛰었고, 조석 위상을 맞춘 앞뒤 차 0.96~0.99 m, 전년 같은 달과의 차 약 1.00 m 로 추정."
+        }
+      ]
+    }
+  }
+}

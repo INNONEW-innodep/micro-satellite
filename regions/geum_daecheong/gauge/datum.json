@@ -1,0 +1,32 @@
+{
+  "schema": "watercast.gauge.datum/1",
+  "region_id": "geum_daecheong",
+  "updated_at": "2026-12-04",
+  "note_ko": "수위표 기준면(영점표고) 설정 — 발표값(WAMIS)을 모델이 학습한 기준으로 되돌릴 때 쓴다. 규약은 regions/README.md '기준면(datum)' 절. 대청 3개 지점은 K-water 댐 수위로 값이 곧 해발 수위(EL.m)다. WAMIS wl_obsinfo 의 gdt(60·33·27)는 더하는 값이 아니다.",
+  "stations": {
+    "대청댐": {
+      "source_code": "3008690",
+      "reference": {
+        "kind": "elevation",
+        "note_ko": "댐 저수위(EL.m). 2025~2026 자료에 기준면 변경 없음."
+      },
+      "shifts": []
+    },
+    "대청조정지댐": {
+      "source_code": "3008680",
+      "reference": {
+        "kind": "elevation",
+        "note_ko": "조정지댐 수위(EL.m). 2025~2026 자료에 기준면 변경 없음."
+      },
+      "shifts": []
+    },
+    "대청댐방수로": {
+      "source_code": "3008685",
+      "reference": {
+        "kind": "elevation",
+        "note_ko": "방수로 수위(EL.m). 2025~2026 자료에 기준면 변경 없음."
+      },
+      "shifts": []
+    }
+  }
+}

@@ -14,19 +14,38 @@ import csv
 import io
 import filecmp
 import json
+import os
 import re
 import shutil
+import threading
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .datum import DATUM_FILE, StationDatum, correct_daily_rows, find_station_datum, load_datum
 from .forecasters import DailySeries
 
 REGION_SCHEMA = "watercast.region/1"
 SERIES_SCHEMA = "watercast.gauge.series/1"
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+# 2026-12-04 수위·매니페스트 쓰기는 임시 파일 → 교체, 한 번에 하나씩 — 매일 돌아가는 자료 갱신이 쓰는 도중에 전망 요청이
+# 반쯤 쓰인 `series.json` 을 읽거나, 수집 작업과 올리기 요청이 겹쳐 한쪽 행이 사라지는 일을 막는다.
+_WRITE_LOCK = threading.RLock()
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
 
 
 def _same_tree(left: Path, right: Path) -> bool:
@@ -73,9 +92,11 @@ class StationRecord:
     lon: float | None = None
     address: str | None = None
     river: str | None = None
+    # 기준면(영점표고) 설정이 있는 지점만 — 기준 종류·EL 환산·보정 기록(gauge/datum.json, 2026-12-04)
+    datum: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "id": self.id,
             "name": self.name,
             "source": self.source,
@@ -92,6 +113,9 @@ class StationRecord:
             "address": self.address,
             "river": self.river,
         }
+        if self.datum is not None:
+            out["datum"] = self.datum
+        return out
 
 
 def _optional_float(value: Any) -> float | None:
@@ -603,6 +627,13 @@ class RegionRegistry:
         rows = payload.get("rows") if isinstance(payload, Mapping) else payload
         return [dict(r) for r in (rows or []) if isinstance(r, Mapping)]
 
+    def weather_document(self, region_id: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """기상 일자료의 (행, 파일 메타 — provider·station_id·station_name …). 읽는 파일은 ``load_weather_rows`` 와 같다."""
+
+        record = self.get(region_id)
+        rel = (record.manifest.get("weather") or {}).get("daily_file") or "weather/asos_daily.json"
+        return self._load_aux_rows(region_id, rel)
+
     def _load_aux_rows(self, region_id: str, rel: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """지역 보조 자료 파일(사용자 사본 우선, 없으면 내장 원본) → (rows, 파일 메타)."""
 
@@ -641,12 +672,98 @@ class RegionRegistry:
         record = self.get(region_id)
         return self._materialize_user_copy(record) / DAM_DAILY_FILE
 
+    def load_datum(self, region_id: str) -> dict[str, StationDatum]:
+        """지역의 기준면 설정(`gauge/datum.json`) — 사용자 사본의 파일이 우선, 없으면 내장 파일. 없으면 {}."""
+
+        return load_datum(self.get(region_id).asset_path(DATUM_FILE))
+
+    def _builtin_datum_by_code(self) -> dict[str, StationDatum]:
+        """내장 지역 전체의 기준면 설정을 원천 관측소 코드로 모은 것 — 사용자가 새로 만든 지역이 같은 관측소를 쓸 때의 폴백."""
+
+        out: dict[str, StationDatum] = {}
+        if not self.builtin_dir.is_dir():
+            return out
+        for path in sorted(self.builtin_dir.iterdir()):
+            for item in load_datum(path / DATUM_FILE).values():
+                if item.source_code:
+                    out.setdefault(item.source_code, item)
+        return out
+
+    def station_datum(self, table: Mapping[str, StationDatum], station_id: str, source_code: str = "") -> StationDatum | None:
+        """지점의 기준면 설정: 지역 파일(지점 id → 코드 순) → 내장 지역 전체(코드)."""
+
+        hit = find_station_datum(table, station_id, source_code)
+        if hit is None and source_code:
+            hit = self._builtin_datum_by_code().get(str(source_code).strip())
+        return hit
+
+    def station_index(self, region_id: str) -> list[dict[str, str]]:
+        """지점을 가리킬 수 있는 이름들(지점 id · 위성 위치 id · 원천 코드 · 표시 이름) — 수위 본문은 읽지 않는 가벼운 색인."""
+
+        record = self.get(region_id)
+        path = record.series_path
+        if not path.is_file():
+            return []
+        try:
+            stat = path.stat()
+        except OSError:
+            return []
+        key = (str(path), stat.st_mtime_ns, stat.st_size, json.dumps(record.satellite_links(), ensure_ascii=False, sort_keys=True))
+        cache = getattr(self, "_station_index_cache", None)
+        if cache is None:
+            cache = self._station_index_cache = {}
+        cached = cache.get(region_id)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        links = record.satellite_links()
+        declared = {str(item.get("id")): item for item in payload.get("stations", []) if isinstance(item, Mapping)}
+        index: list[dict[str, str]] = []
+        for station_id in (payload.get("series") or {}):
+            meta = declared.get(str(station_id), {})
+            index.append({
+                "id": str(station_id),
+                "name": str(meta.get("name") or station_id),
+                "source_code": str(meta.get("source_code") or ""),
+                "satellite_location": str(links.get(str(station_id)) or ""),
+            })
+        cache[region_id] = (key, index)
+        return index
+
+    def resolve_station_id(self, region_id: str, key: str) -> str:
+        """경로에 온 지점 표기를 실제 지점 id 로 바꾼다 — 연계 모듈이 위성 위치 id(daecheong)나 WAMIS 코드로 불러도 닿게.
+
+        순서: 지점 id 그대로 → 위성 위치 id(`gauge.satellite_location_links` 의 값) → 원천 관측소 코드 → 표시 이름.
+        어느 것에도 맞지 않으면 받은 값을 그대로 돌려준다(없는 지점의 404, 새 지점 업로드가 예전처럼 동작).
+        """
+
+        text = str(key or "").strip()
+        if not text:
+            return text
+        try:
+            index = self.station_index(region_id)
+        except RegionNotFoundError:
+            return text
+        if any(item["id"] == text for item in index):
+            return text
+        lowered = text.lower()
+        for field_name in ("satellite_location", "source_code", "name"):
+            hits = [item["id"] for item in index if item[field_name] and item[field_name].lower() == lowered]
+            if len(hits) == 1:
+                return hits[0]
+        return text
+
     def load_series(self, region_id: str) -> GaugeSeriesSet:
         record = self.get(region_id)
         if not record.series_path.is_file():
             return GaugeSeriesSet(region_id=region_id, stations=[], series={}, raw_rows={})
         payload = json.loads(record.series_path.read_text(encoding="utf-8"))
         weather_rows = self.load_weather_rows(region_id)
+        # 관측 기상의 마지막 날 — 예보를 붙이기 전에 적어 둔다(기상이 낡았는지 판단하는 기준, 2026-12-04)
+        weather_last_observed = max((str(r.get("date") or "")[:10] for r in weather_rows), default="") or None
         forecast_rows, forecast_meta = self.load_weather_forecast(region_id)
         if weather_rows and forecast_rows:
             # 예보는 관측이 끝난 다음 날부터만 붙인다(관측이 있는 날은 관측이 우선). 달력 끝 뒤의 날은 DailySeries.exog_tail 로 간다.
@@ -658,9 +775,13 @@ class RegionRegistry:
         series: dict[str, DailySeries] = {}
         raw_rows: dict[str, list[dict[str, Any]]] = {}
         declared = {str(item.get("id")): dict(item) for item in payload.get("stations", []) if isinstance(item, Mapping)}
+        datum_table = self.load_datum(region_id)
         for station_id, rows in (payload.get("series") or {}).items():
             if not isinstance(rows, list) or not rows:
                 continue
+            # 기준면(영점표고)이 바뀐 구간을 모델 기준으로 되돌린다 — QC 보다 먼저(QC 는 기준면 이동을 남긴다)
+            station_datum = self.station_datum(datum_table, station_id, str(declared.get(station_id, {}).get("source_code") or ""))
+            rows, datum_info = correct_daily_rows(rows, station_datum)
             rows, qc_flags = quality_control_rows(rows)
             if not rows:
                 continue
@@ -692,16 +813,19 @@ class RegionRegistry:
                     lon=_optional_float(meta.get("lon")),
                     address=str(meta.get("address")) if meta.get("address") else None,
                     river=str(meta.get("river")) if meta.get("river") else None,
+                    datum=datum_info,
                 )
             )
             series[station_id] = daily
             raw_rows[station_id] = [dict(row) for row in rows]
         meta = {k: v for k, v in payload.items() if k not in {"series", "stations"}}
         meta["weather_available"] = bool(weather_rows)
+        meta["weather_last_observed"] = weather_last_observed
         meta["weather_forecast_available"] = bool(forecast_rows)
         meta["weather_forecast_issued_at"] = forecast_meta.get("issued_at") if forecast_rows else None
         meta["dam_available"] = bool(dam_rows)
         meta["dam_code"] = dam_meta.get("dam_code") if dam_rows else None
+        meta["dam_last_observed"] = max((str(r.get("date") or "")[:10] for r in dam_rows), default="") or None
         return GaugeSeriesSet(region_id=region_id, stations=stations, series=series, raw_rows=raw_rows, meta=meta)
 
     # --- 쓰기 (사용자 디렉터리) ------------------------------------------------------
@@ -779,11 +903,24 @@ class RegionRegistry:
         replace: bool = False,
         station_meta: Mapping[str, Any] | None = None,
     ) -> StationRecord:
-        record = self.get(region_id)
         station_id = str(station_id).strip()
         if not station_id or len(station_id) > 80 or "/" in station_id or "\\" in station_id:
             raise RegionError("지점 id 는 1~80자이고 경로 구분자를 포함할 수 없습니다")
         new_rows = parse_series_rows(list(rows))
+        with _WRITE_LOCK:
+            self._write_station_series(region_id, station_id, new_rows, replace=replace, station_meta=station_meta)
+        return self.load_series(region_id).station(station_id)
+
+    def _write_station_series(
+        self,
+        region_id: str,
+        station_id: str,
+        new_rows: list[dict[str, Any]],
+        *,
+        replace: bool,
+        station_meta: Mapping[str, Any] | None,
+    ) -> None:
+        record = self.get(region_id)
         target = self._materialize_user_copy(record)
         series_rel = record.manifest.get("gauge", {}).get("series_file") or "gauge/series.json"
         series_path = target / series_rel
@@ -825,15 +962,13 @@ class RegionRegistry:
             }
         )
         payload["stations"] = sorted(stations, key=lambda s: str(s.get("id")))
-        series_path.parent.mkdir(parents=True, exist_ok=True)
-        series_path.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        _write_text_atomic(series_path, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
         manifest_path = target / "region.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest.setdefault("gauge", {})["available"] = True
         manifest["gauge"].setdefault("series_file", series_rel)
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-        return self.load_series(region_id).station(station_id)
+        _write_text_atomic(manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2))
 
     def weather_write_path(self, region_id: str) -> Path:
         """기상 일자료(`weather/asos_daily.json`)를 쓸 경로 — 내장 지역이면 사용자 사본을 만든 뒤 그 안.
@@ -849,15 +984,16 @@ class RegionRegistry:
     def update_manifest_section(self, region_id: str, section: str, values: Mapping[str, Any]) -> dict[str, Any]:
         """사용자 사본 `region.json` 의 한 섹션(예: ``weather``)에 값을 병합해 저장하고 전체 매니페스트를 돌려준다."""
 
-        record = self.get(region_id)
-        target = self._materialize_user_copy(record)
-        path = target / "region.json"
-        manifest = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else dict(record.manifest)
-        block = dict(manifest.get(section) or {})
-        block.update({str(k): v for k, v in values.items()})
-        manifest[section] = block
-        path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-        return manifest
+        with _WRITE_LOCK:
+            record = self.get(region_id)
+            target = self._materialize_user_copy(record)
+            path = target / "region.json"
+            manifest = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else dict(record.manifest)
+            block = dict(manifest.get(section) or {})
+            block.update({str(k): v for k, v in values.items()})
+            manifest[section] = block
+            _write_text_atomic(path, json.dumps(manifest, ensure_ascii=False, indent=2))
+            return manifest
 
     def satellite_write_dir(self, region_id: str) -> Path:
         """새 장면 자산을 쓸 `satellite/` 디렉터리 — 내장 지역이면 사용자 사본(기존 자산 복사 포함)."""
