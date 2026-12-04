@@ -116,6 +116,7 @@ def test_install_integrity_step_passes_redetected_outputs_and_ignores_message_lo
     """
     body = (PKG / "install.sh").read_text(encoding="utf-8")
     step = body[body.index('log "2/7') : body.index('log "3/7')]
+    assert "LC_ALL=C sha256sum -c SHA256SUMS" in step  # 한국어 번역이 없는 시험 환경에서는 아래 실행만으로 로캘 결함이 드러나지 않는다
     tif, qc = "data/wbms_runs/wb/2020/20200302/WB.tif", "data/wbms_runs/wb/2020/20200302/WB_qc.json"
     for rel, content in {"install.sh": "x", "images/a.tar.gz": "img", tif: "tif", qc: "{}", "문서.md": "doc"}.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
