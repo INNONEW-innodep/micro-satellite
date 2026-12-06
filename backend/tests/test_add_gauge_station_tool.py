@@ -64,13 +64,22 @@ def _level(day: dt.date) -> float:
     return round(2.0 + 0.3 * math.sin(2 * math.pi * day.timetuple().tm_yday / 365.25) + 0.01 * day.day, 4)
 
 
+def _hour_level(day: dt.date, hour: int) -> float:
+    return round(_level(day) + 0.02 * math.sin(2 * math.pi * hour / 24), 4)
+
+
 class FakeWamis:
-    """WAMIS 흉내 — 제원 한 건과, 물은 구간의 하루 뒤까지의 일 수위(오늘 값까지 줘서 도구가 어제에서 자르는지 본다)."""
+    """WAMIS 흉내 — 제원 한 건과, 물은 구간의 하루 뒤까지의 일 수위(오늘 값까지 줘서 도구가 어제에서 자르는지 본다).
+
+    시 수위도 물은 구간의 하루 뒤까지 준다(01..24시). ``hourly_fail`` 에 든 달(YYYYMM)은 받지 못한 것으로 답한다.
+    """
 
     down = False
     obsinfo = OBSINFO
     paths: list[str] = []
     error: type = Exception
+    hourly_fail: set[str] = set()
+    hourly_empty = False
 
     def __init__(self) -> None:
         self.connect_failures, self.n_requests = 0, 0
@@ -84,9 +93,15 @@ class FakeWamis:
         query = dict(re.findall(r"[?&](\w+)=([^&]*)", path))
         if path.startswith("/wkw/wl_obsinfo"):
             return cls.obsinfo, True, ""
-        assert path.startswith("/wkw/wl_dtdata"), "모르는 WAMIS 경로: " + path
         lo, hi = dt.datetime.strptime(query["startdt"], "%Y%m%d").date(), dt.datetime.strptime(query["enddt"], "%Y%m%d").date()
         days = [lo + dt.timedelta(days=i) for i in range((hi - lo).days + 2)]
+        if path.startswith("/wkw/wl_hrdata"):
+            if query["startdt"][:6] in cls.hourly_fail:
+                return None, False, "HTTP 500"
+            if cls.hourly_empty:
+                return '{"result":{"code":"success"},"count":0}', True, ""
+            return '{"list":[%s]}' % ",".join('{"ymdh":"%s%02d","wl":"%.4f"}' % (d.strftime("%Y%m%d"), h, _hour_level(d, h)) for d in days for h in range(1, 25)), True, ""
+        assert path.startswith("/wkw/wl_dtdata"), "모르는 WAMIS 경로: " + path
         return '{"list":[%s]}' % ",".join('{"ymd":"%s","wl":"%.4f"}' % (d.strftime("%Y%m%d"), _level(d)) for d in days), True, ""
 
 
@@ -113,6 +128,7 @@ def site(tool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert trained.status_code == 200, trained.text
     FakeApi.client, FakeApi.down, FakeApi.calls, FakeApi.train_bodies = client, False, [], []
     FakeWamis.down, FakeWamis.obsinfo, FakeWamis.paths, FakeWamis.error = False, OBSINFO, [], tool.rf.WamisDown
+    FakeWamis.hourly_fail, FakeWamis.hourly_empty = set(), False
     monkeypatch.setattr(tool.rf, "Api", FakeApi)
     monkeypatch.setattr(tool.rf, "Wamis", FakeWamis)
     monkeypatch.setattr(tool.rf, "ApiDown", ApiDownMarker)
@@ -333,7 +349,7 @@ def test_training_failure_is_reported_but_the_series_stays(tool, site, capsys: p
     short.write_text("date,water_level_m\n" + "".join("2023-%02d-01,%.2f\n" % (m, 1.0 + 0.1 * m) for m in range(1, 13)), encoding="utf-8")
     assert tool.main(site.argv + ["--id", "짧은지점", "--from-file", str(short)]) == 1
     captured = capsys.readouterr()
-    assert "자료가 12일뿐입니다" in captured.out and "[실패] 학습 실패" in captured.err and "[일부 실패] 수위는 올라갔습니다" in captured.out
+    assert "자료가 12일뿐입니다" in captured.out and "[실패] 학습 실패" in captured.err and "[일부 실패] 일 수위는 올라갔습니다" in captured.out
     station = _stations(site)["짧은지점"]
     assert station["n_days"] == 12 and station["source"] == "user_upload" and station["model_trained"] is False
     assert {r["station_id"] for r in site.client.get(f"{BASE}/gauge/evaluation").json()["rows"]} == {"A"}, "다른 지점의 평가는 그대로"
@@ -350,3 +366,94 @@ def test_it_waits_for_a_running_refresh(tool, site, monkeypatch: pytest.MonkeyPa
     assert tool.main(site.argv + site.add) == 4
     assert "자료 갱신(refresh_feeds.py)이 진행 중" in capsys.readouterr().err and _posts() == []
     assert names == ["watercast_refresh_feeds_http_127_0_0_1_18000.lock"], "갱신 도구와 같은 잠금을 쓴다"
+
+
+# ── 시 자료(--hourly-init) ─────────────────────────────────────────────────────────
+
+HOURLY = f"{BASE}/gauge/%EA%B8%88%EA%B0%951%EA%B5%90/hourly"
+
+
+def _hourly_paths() -> list[str]:
+    return [p for p in FakeWamis.paths if p.startswith("/wkw/wl_hrdata")]
+
+
+def test_hourly_levels_are_started_on_request_and_topped_up_afterwards(tool, site, capsys: pytest.CaptureFixture) -> None:
+    assert tool.main(site.argv + site.add) == 0
+    assert _hourly_paths() == [] and HOURLY not in _posts(), "달라고 하지 않으면 시 자료는 받지 않는다"
+    assert site.client.get(f"{BASE}/gauge/{CODE}/forecast-hourly").status_code == 404
+    capsys.readouterr()
+
+    # 최근 60일: 2023-11-12 ~ 오늘. WAMIS 가 내일 시각까지 줘도 오늘 24시에서 자른다
+    FakeApi.calls, FakeWamis.paths = [], []
+    assert tool.main(site.argv + ["--code", CODE, "--id", "금강1교", "--hourly-init", "60"]) == 0
+    out = capsys.readouterr().out
+    assert _hourly_paths() == [f"/wkw/wl_hrdata?obscd={CODE}&startdt={lo}&enddt={hi}&output=json" for lo, hi in (("20231112", "20231130"), ("20231201", "20231231"), ("20240101", "20240111"))]
+    assert _posts().count(HOURLY) == 1
+    status = site.client.get(f"{BASE}/gauge/{CODE}/hourly?with_eval=false").json()
+    assert status["available"] is True and status["period"] == ["2023111201", "2024011124"] and status["n_hours"] == 61 * 24
+    assert status["source_code"] == CODE
+    forecast = site.client.get(f"{BASE}/gauge/{CODE}/forecast-hourly?horizon_hours=24").json()
+    assert len(forecast["steps"]) == 24 and forecast["steps"][0]["method"] == "ridge_ar_hourly"
+    assert "시 자료 올림: 2023111201 ~ 2024011124, 이번에 1464시간" in out and "시 단위 전망: 원점 " in out and "+24시간 " in out
+    assert "직전값 유지로 나옵니다" not in out and "[완료]" in out
+
+    # 다시 실행: 이미 그만큼 있으니 끝의 이틀만 다시 받는다. 자료는 그대로
+    FakeApi.calls, FakeWamis.paths = [], []
+    assert tool.main(site.argv + ["--code", CODE, "--id", "금강1교", "--hourly-init", "60"]) == 0
+    out = capsys.readouterr().out
+    assert "시 자료가 이미 있습니다(2023111201 ~ 2024011124, 1464시간)" in out
+    assert _hourly_paths() == [f"/wkw/wl_hrdata?obscd={CODE}&startdt=20240109&enddt=20240111&output=json"]
+    again = site.client.get(f"{BASE}/gauge/{CODE}/hourly?with_eval=false").json()
+    assert (again["period"], again["n_hours"]) == (status["period"], status["n_hours"])
+
+    # 더 긴 기간을 달라고 하면 앞쪽도 채운다
+    FakeWamis.paths = []
+    assert tool.main(site.argv + ["--code", CODE, "--id", "금강1교", "--hourly-init", "90"]) == 0
+    assert _hourly_paths()[0] == f"/wkw/wl_hrdata?obscd={CODE}&startdt=20231013&enddt=20231031&output=json"
+    assert site.client.get(f"{BASE}/gauge/{CODE}/hourly?with_eval=false").json()["period"] == ["2023101301", "2024011124"]
+
+
+def test_short_hourly_history_is_uploaded_with_a_warning(tool, site, capsys: pytest.CaptureFixture) -> None:
+    assert tool.main(site.argv + site.add + ["--hourly-init", "10"]) == 0
+    out = capsys.readouterr().out
+    assert "시 자료 올림: 2024010101 ~ 2024011124" in out and "직전값 유지로 나옵니다" in out and "37일" in out
+    assert site.client.get(f"{BASE}/gauge/{CODE}/forecast-hourly").json()["steps"][0]["method"] == "persistence"
+
+
+def test_hourly_trouble_is_reported_and_nothing_partial_is_uploaded(tool, site, capsys: pytest.CaptureFixture) -> None:
+    # 한 달을 못 받으면 올리지 않는다 — 일 수위·학습은 끝났으므로 종료 코드 1
+    FakeWamis.hourly_fail = {"202312"}
+    assert tool.main(site.argv + site.add + ["--hourly-init", "60"]) == 1
+    captured = capsys.readouterr()
+    assert "시 자료 1개 달을 받지 못해 올리지 않았습니다(2023-12: HTTP 500)" in captured.err and "[일부 실패] 일 수위는 올라갔습니다" in captured.out
+    assert HOURLY not in _posts() and _stations(site)["금강1교"]["model_trained"] is True
+    assert site.client.get(f"{BASE}/gauge/{CODE}/hourly?with_eval=false").status_code == 404
+
+    # 같은 명령을 다시 실행하면 처음부터 받아 채운다
+    FakeWamis.hourly_fail, FakeApi.calls = set(), []
+    assert tool.main(site.argv + site.add + ["--hourly-init", "60"]) == 0
+    assert _posts().count(HOURLY) == 1 and site.client.get(f"{BASE}/gauge/{CODE}/hourly?with_eval=false").json()["n_hours"] == 61 * 24
+    capsys.readouterr()
+
+    # 시 자료를 내지 않는 관측소
+    FakeWamis.hourly_empty, FakeApi.calls = True, []
+    assert tool.main(site.argv + ["--code", "3008699", "--id", "새지점", "--start", "2018-01-01", "--hourly-init", "60"]) == 1
+    assert "받은 시 자료가 없습니다(WAMIS 3008699" in capsys.readouterr().err and not any(p.endswith("/hourly") for p in _posts())
+
+    # WAMIS 코드가 없는 지점(파일로 넣은 지점)은 시 자료를 받을 수 없다
+    rows = site.tmp / "rows.csv"
+    rows.write_text("date,water_level_m\n" + "".join("%s,%.4f\n" % (dt.date(2018, 1, 1) + dt.timedelta(days=i), 1.0 + 0.001 * (i % 50)) for i in range(2000)), encoding="utf-8")
+    assert tool.main(site.argv + ["--id", "파일지점", "--from-file", str(rows), "--train", "never", "--hourly-init", "60"]) == 1
+    assert "시 자료는 WAMIS 코드가 있어야 받습니다" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit) as stop:
+        tool.main(site.argv + site.add + ["--hourly-init", "-1"])
+    assert stop.value.code == 2
+    assert "--hourly-init 은 0 ~ 2196 일입니다" in capsys.readouterr().err
+
+
+def test_dry_run_mentions_the_hourly_plan_without_fetching_it(tool, site, capsys: pytest.CaptureFixture) -> None:
+    assert tool.main(site.argv + site.add + ["--hourly-init", "60", "--dry-run"]) == 0
+    assert "시 자료: WAMIS 시 수위 최근 60일을 받아 올림" in capsys.readouterr().out
+    assert _hourly_paths() == [] and _posts() == []
+

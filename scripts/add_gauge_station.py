@@ -12,6 +12,8 @@
         --terrain dam_downstream --terrain-note "금강 본류 — 대청 조정지댐 하류"
     # 무엇을 할지만 보기(받아 보되 올리지 않는다)
     python3 app/current/scripts/add_gauge_station.py --region geum_daecheong --code 3008695 --id 금강1교 --dry-run
+    # 시 단위 전망(…/forecast-hourly)도 쓰려면 시 수위를 함께 받는다(최근 DAYS 일, 예: 5년)
+    python3 app/current/scripts/add_gauge_station.py --region geum_daecheong --code 3008695 --id 금강1교 --hourly-init 1800
     # 호스트도 바깥에 못 나가는 곳: 앱 묶음에 든 자료(2024-12-31 까지)로 넣는다. 그 뒤 날짜는 나중에 refresh_feeds.py 가 이어 받는다
     python3 app/current/scripts/add_gauge_station.py --region geum_daecheong --id 금강1교 \\
         --from-file app/current/regions/geum_daecheong/gauge/series.json
@@ -23,10 +25,14 @@
   4. 이 지점의 모델이나 평가 행이 없으면 ``POST /regions/{지역}/gauge/train`` 으로 **이 지점만** 학습한다(검증 구간에서 고르고
      시험 구간 오차를 찍는다). 이미 있으면 건너뛴다(``--train always`` 로 다시 학습).
   5. ``GET …/gauge/{지점}/forecast`` 로 전망과 값의 기준(``level_reference``)을 확인한다.
+  6. ``--hourly-init DAYS`` 를 주면 WAMIS 시 수위를 최근 DAYS 일 받아 ``POST …/gauge/{지점}/hourly`` 로 올리고
+     ``GET …/gauge/{지점}/forecast-hourly`` 를 확인한다. 이미 그만큼 있으면 끝의 이틀만 다시 받는다.
 
 올린 뒤로는 매일 도는 ``refresh_feeds.py`` 가 이 지점도 함께 어제까지 받는다(WAMIS 코드가 있는 지점은 자동).
+시 자료도 한 번 받아 두면 같은 도구가 이어 받는다. ``refresh_feeds.py --hourly-init`` 은 위성 위치와 연결된 지점만
+새로 시작하므로, 수위계만 있는 지점의 시 자료는 이 도구의 ``--hourly-init`` 으로 시작한다.
 
-종료 코드: 0 정상 · 1 올리기·학습·전망 확인 가운데 실패 · 2 API 에 닿지 못함, 모르는 지역, 인자 문제 · 3 수위 자료를 받지 못함 · 4 다른 갱신 실행이 진행 중.
+종료 코드: 0 정상 · 1 올리기·학습·전망 확인·시 자료 가운데 실패 · 2 API 에 닿지 못함, 모르는 지역, 인자 문제 · 3 수위 자료를 받지 못함 · 4 다른 갱신 실행이 진행 중.
 """
 
 from __future__ import annotations
@@ -59,6 +65,9 @@ rf = _load_sibling("refresh_feeds")  # API·WAMIS 접근과 .env 읽기는 갱�
 DEFAULT_START = dt.date(2015, 1, 1)
 APPEND_OVERLAP_DAYS = 7
 MIN_DAYS_HINT = 1200  # 학습 2년 + 검증 + 시험에 못 미치면 학습이 거절될 수 있다는 안내를 내는 길이
+HOURLY_MAX_DAYS = 366 * 6  # 시 자료를 한 번에 받는 가장 긴 기간(API 의 collect-hourly 와 같은 한도)
+HOURLY_FIT_DAYS = 37  # 시 단위 전망이 학습하는 데 필요한 길이. 이보다 짧으면 직전값 유지만 나온다
+HOURLY_UPLOAD_ROWS = 50000
 DATE_KEYS = ("date", "obs_date", "ymd")
 VALUE_KEYS = ("water_level_m", "level", "wl", "value")
 FILE_META_KEYS = ("name", "source", "source_code", "terrain", "terrain_note", "lat", "lon", "address", "river", "tm_xy")
@@ -181,6 +190,62 @@ def print_evaluation(rows: List[Dict[str, Any]], payload: Mapping[str, Any]) -> 
             "%+.1f%%" % (100.0 * skill) if isinstance(skill, (int, float)) else "-"), always=True)
 
 
+def _hour_key_day(key: Any) -> Optional[dt.date]:
+    text = str(key or "")
+    try:
+        return dt.date(int(text[:4]), int(text[4:6]), int(text[6:8]))
+    except ValueError:
+        return None
+
+
+def hourly_init(api: Any, station_path: str, station_id: str, code: str, days: int) -> Optional[str]:
+    """시 수위를 최근 ``days`` 일 받아 올리고 시 단위 전망을 확인한다. 문제가 있으면 그 설명을, 없으면 None 을 돌려준다.
+
+    한 달이라도 못 받으면 아무것도 올리지 않는다(중간이 빈 채로 올라가면 다음 실행이 그 달을 다시 받지 않기 때문).
+    """
+
+    if not code:
+        return "시 자료는 WAMIS 코드가 있어야 받습니다(--code 를 주거나 지점 메타에 source_code 가 있어야 함)"
+    today = rf.today_kst()
+    wanted = today - dt.timedelta(days=days)
+    status, current = api.call("GET", station_path + "/hourly?with_eval=false", timeout=120.0)
+    period = (current.get("period") or [None, None]) if status == 200 and isinstance(current, dict) and current.get("available") else [None, None]
+    first, last = _hour_key_day(period[0]), _hour_key_day(period[-1])
+    if first and last and first <= wanted + dt.timedelta(days=1):
+        start = last - dt.timedelta(days=2)
+        rf.say("  시 자료가 이미 있습니다(%s ~ %s, %s시간) — 끝의 이틀만 다시 받습니다." % (period[0], period[-1], current.get("n_hours")), always=True)
+    else:
+        start = wanted
+    try:
+        rows, failures = rf.wamis_hourly(rf.Wamis(), code, start, today)
+    except rf.WamisDown as exc:
+        return "시 자료를 받지 못했습니다: %s" % exc
+    if failures:
+        return "시 자료 %d개 달을 받지 못해 올리지 않았습니다(%s) — 같은 명령을 다시 실행하세요" % (len(failures), "; ".join(failures[:3]))
+    horizon = today.strftime("%Y%m%d") + "24"  # 오늘 24시 뒤의 시각은 관측일 수 없다
+    rows = {key: value for key, value in rows.items() if key <= horizon}
+    if not rows:
+        return "받은 시 자료가 없습니다(WAMIS %s, %s ~ %s) — 시 자료를 내지 않는 관측소일 수 있습니다" % (code, start, today)
+    keys = sorted(rows)
+    after: Any = None
+    for index in range(0, len(keys), HOURLY_UPLOAD_ROWS):
+        part = [[key, rows[key]] for key in keys[index:index + HOURLY_UPLOAD_ROWS]]
+        status, result = api.call("POST", station_path + "/hourly", {"rows": part, "code": code}, timeout=600.0)
+        if status != 200:
+            return "시 자료 올리기 HTTP %s: %s" % (status, rf.api_error(result))
+        after = result.get("period") if isinstance(result, dict) else None
+    rf.say("  시 자료 올림: %s ~ %s, 이번에 %d시간%s" % (keys[0], keys[-1], len(keys), " (지금 %s ~ %s)" % (after[0], after[-1]) if after else ""), always=True)
+    status, forecast = api.call("GET", station_path + "/forecast-hourly?horizon_hours=24", timeout=300.0)
+    if status != 200:
+        return "시 단위 전망 조회 HTTP %s: %s" % (status, rf.api_error(forecast))
+    steps = {s.get("horizon_hours"): s for s in forecast.get("steps") or [] if isinstance(s, dict)}
+    rf.say("  시 단위 전망: 원점 %s 수위 %s m%s" % (forecast.get("as_of"), forecast.get("origin_level_m"), "".join(
+        " · +%d시간 %.3f m" % (h, steps[h]["forecast_m"]) for h in (1, 24) if h in steps and isinstance(steps[h].get("forecast_m"), (int, float)))), always=True)
+    if any(s.get("method") == "persistence" for s in steps.values()):
+        rf.say("  [주의] 시 자료가 짧아 시 단위 전망이 직전값 유지로 나옵니다 — 학습에는 %d일쯤 필요합니다(--hourly-init 을 늘려 다시 실행)." % HOURLY_FIT_DAYS, always=True)
+    return None
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="WATERCAST 설치본에 수위 관측소(지점) 하나를 더한다(호스트에서 실행)")
     parser.add_argument("--region", required=True, help="지역 id (예: geum_daecheong)")
@@ -195,6 +260,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--replace", action="store_true", help="이 지점의 기존 시계열을 버리고 이번에 받은 것만 남긴다(기본은 이어 붙이기)")
     parser.add_argument("--train", choices=("auto", "always", "never"), default="auto", help="auto: 이 지점의 모델·평가 행이 없을 때만 학습(기본) · always: 다시 학습 · never: 학습하지 않음")
     parser.add_argument("--train-timeout", type=float, default=1800.0, metavar="SEC", help="학습 응답을 기다리는 시간(초). 기본 1800")
+    parser.add_argument("--hourly-init", type=int, default=0, metavar="DAYS", help="시 단위 전망용 WAMIS 시 수위도 최근 DAYS 일을 받아 올린다(%d일 미만이면 직전값 유지만 나온다, 최대 %d). "
+                        "이미 그만큼 있으면 끝의 이틀만 다시 받는다. 기본 0 = 받지 않음" % (HOURLY_FIT_DAYS, HOURLY_MAX_DAYS))
     parser.add_argument("--api", help="설치본 API 주소. 기본 http://127.0.0.1:<.env 의 WATERCAST_API_PORT, 없으면 %s>" % rf.DEFAULT_PORT)
     parser.add_argument("--env-file", help=".env 경로(WATERCAST_API_PORT). 기본은 설치 폴더의 .env")
     parser.add_argument("--dry-run", action="store_true", help="받아 보고 무엇을 올릴지만 보여 준다(올리지도 학습하지도 않는다)")
@@ -208,6 +275,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error("--code 는 WAMIS 수위관측소 코드 7자리 숫자입니다")
     if not code and not args.from_file:
         parser.error("--code(WAMIS 코드)나 --from-file 가운데 하나는 있어야 합니다")
+    if not 0 <= args.hourly_init <= HOURLY_MAX_DAYS:
+        parser.error("--hourly-init 은 0 ~ %d 일입니다" % HOURLY_MAX_DAYS)
     yesterday = rf.today_kst() - dt.timedelta(days=1)
     until = min(args.until or yesterday, yesterday)
 
@@ -307,6 +376,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 cover["n"] if cover else 0, "새 지점으로 올림" if existing is None else ("바꿔 넣음" if args.replace else "이어 붙임"),
                 {"auto": "모델이 없으면 학습", "always": "학습", "never": "학습 안 함"}[args.train]), always=True)
             rf.say("  지점 메타: %s" % json.dumps(meta, ensure_ascii=False), always=True)
+            if args.hourly_init:
+                rf.say("  시 자료: WAMIS 시 수위 최근 %d일을 받아 올림(이미 그만큼 있으면 끝의 이틀만)" % args.hourly_init, always=True)
             return 0
 
         lock = rf.acquire_lock("watercast_refresh_feeds_%s.lock" % re.sub(r"\W+", "_", api.base))
@@ -367,6 +438,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 rf.say("  [주의] 이 설치본에는 이 지점의 기준면 설정이 없어 응답의 level_reference 가 unknown 입니다. 값은 WAMIS 발표값 그대로입니다.%s"
                        " 설정은 앱 묶음의 regions/%s/gauge/datum.json 에 들어 있어야 응답에 나옵니다." % (
                            " WAMIS 영점표고는 EL.%s m 이므로 수위표 읽음값이면 해발 = 값 + %s." % (zero, zero) if zero is not None else "", args.region), always=True)
+        # 6. 시 자료(요청했을 때만) ------------------------------------------------
+        if args.hourly_init:
+            problem = hourly_init(api, station_path, station_id, code, args.hourly_init)
+            if problem:
+                problems.append(problem)
+
         status, feeds = api.call("GET", "/api/v1/feeds?gauge_only=true", timeout=300.0)
         if status == 200 and isinstance(feeds, dict):
             block = next((r for r in feeds.get("regions") or [] if r.get("region_id") == args.region), {})
@@ -383,7 +460,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if problems:
         for problem in problems:
             rf.warn("[실패] " + problem)
-        rf.say("\n[일부 실패] 수위는 올라갔습니다. 위 [실패] 줄을 확인한 뒤 같은 명령을 다시 실행하면 이어서 합니다.", always=True)
+        rf.say("\n[일부 실패] 일 수위는 올라갔습니다. 위 [실패] 줄을 확인한 뒤 같은 명령을 다시 실행하면 이어서 합니다.", always=True)
         return 1
     rf.say("\n[완료] 조회: GET %s/api/v1/regions/%s/gauge/%s/forecast%s" % (
         api.base, args.region, code or station_id, " (지점 id '%s' 로 불러도 같은 응답)" % station_id if code else ""), always=True)
