@@ -175,6 +175,18 @@ class RecentErrors:
             self.counts.clear()
 
 
+def shown_path(request: Request) -> str:
+    """기록·메시지에 쓰는 요청 경로. ``app.state.masked_path_prefixes`` 아래는 뒤를 가린다.
+
+    받기 링크(/dl/{token}/…)처럼 경로에 비밀 값이 든 곳이 오류 기록(/errors/recent)과 로그에 남지 않게 한다.
+    """
+    path = request.url.path
+    for prefix in getattr(request.app.state, "masked_path_prefixes", ()) or ():
+        if path == prefix or path.startswith(prefix + "/"):
+            return prefix + "/***"
+    return path
+
+
 def build_envelope(request: Request, status: int, *, code: str | None = None, message_ko: str | None = None, detail: Any = None,
                    fields: list[dict[str, Any]] | None = None, exception: str | None = None, extra: Mapping[str, Any] | None = None) -> dict[str, Any]:
     prefix = str(getattr(getattr(request.app.state, "settings", None), "api_prefix", "/api/v1"))
@@ -184,7 +196,7 @@ def build_envelope(request: Request, status: int, *, code: str | None = None, me
         "message_ko": message_ko or _STATUS_KO.get(int(status), "요청을 처리하지 못했습니다"),
         "request_id": _request_id(request),
         "method": request.method,
-        "path": request.url.path,
+        "path": shown_path(request),
         "query": str(request.url.query) if request.url.query else None,
         "timestamp": _now(),
         "docs_url": "/docs",
@@ -212,7 +224,7 @@ def _record(request: Request, envelope: Mapping[str, Any], *, tb: str | None = N
         item["traceback_tail"] = tb[-1500:]
     if store is not None:
         store.add(item)
-    line = f"{error.get('request_id')} {request.method} {request.url.path} -> {status} {error.get('code')}: {_trim(envelope.get('detail'), 300)}"
+    line = f"{error.get('request_id')} {request.method} {shown_path(request)} -> {status} {error.get('code')}: {_trim(envelope.get('detail'), 300)}"
     if status >= 500:
         log.error("%s%s", line, ("\n" + tb) if tb else "")
     else:
@@ -269,9 +281,9 @@ def install_error_handlers(app: FastAPI) -> None:
         else:
             message = _STATUS_KO.get(status, "요청을 처리하지 못했습니다")
         if status == 404 and detail == "Not Found":
-            message = f"없는 경로입니다: {request.method} {request.url.path} — 전체 목록은 /docs"
+            message = f"없는 경로입니다: {request.method} {shown_path(request)} — 전체 목록은 /docs"
         elif status == 405:
-            message = f"{request.method} 는 {request.url.path} 에서 허용되지 않습니다 — /docs 에서 메서드를 확인하세요"
+            message = f"{request.method} 는 {shown_path(request)} 에서 허용되지 않습니다 — /docs 에서 메서드를 확인하세요"
         envelope = build_envelope(request, status, message_ko=message, detail=detail)
         _record(request, envelope)
         headers = dict(exc.headers or {})
@@ -301,4 +313,4 @@ def install_error_handlers(app: FastAPI) -> None:
                 "note_ko": "프로세스 메모리에만 남는 최근 오류 — 영구 기록은 컨테이너 로그(docker compose logs watercast)."}
 
 
-__all__ = ["RecentErrors", "build_envelope", "install_error_handlers", "translate_validation_error"]
+__all__ = ["RecentErrors", "build_envelope", "install_error_handlers", "shown_path", "translate_validation_error"]

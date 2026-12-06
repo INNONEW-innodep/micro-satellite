@@ -402,6 +402,10 @@ def create_app(
     from .data_ui import mount_data_ui
 
     mount_data_ui(app)
+    # 받기 링크 /dl/{token}/{filename} — 설치 패키지 같은 큰 파일을 링크로 내려받기. 환경변수 둘이 있을 때만 켜진다 (2026-12-07)
+    from .downloads import mount_downloads
+
+    mount_downloads(app)
     return app
 
 
