@@ -8,7 +8,9 @@
 **기간·창·추천 원점**으로 엮기만 한다.
 
 응답
-    gauge      {available, period, n_days, stations[{id,name,period,n_days,model_trained}]}
+    gauge      {available, period, period_scope, n_days, n_stations, stations[{id,name,period,n_days,model_trained,forecast_station}]}
+               period·n_days 와 아래 forecast_window 는 위성 위치와 연결된 지점(forecast_station)의 자료 기간이다
+               (period_scope = forecast_stations). 연결 지점이 없는 지역은 모든 지점(all_stations)
     weather    {available, station, station_name, period, n_days}
     satellite  {available, n_scenes, sensors[], scenes[{scene_id,sensor,date,has_frame,water_area_km2,in_gauge_period}]}
     models     {trained, split{train_end,val_start,val_end,test_start,test_end}, horizon_max}
@@ -151,9 +153,11 @@ def region_scenarios(
     stations: list[dict[str, Any]] = []
     gauge_first: Date | None = None
     gauge_last: Date | None = None
+    spans: dict[str, tuple[Date, Date]] = {}
     if record.gauge_available:
         series_set = regions.load_series(record.id)
         artifacts_dir, _origin = service.active_artifacts(record.id)
+        links = record.satellite_links()
         for station in series_set.stations:
             series = series_set.series.get(station.id)
             if series is None:
@@ -166,16 +170,27 @@ def region_scenarios(
             stations.append({
                 "id": station.id, "name": station.name, "terrain": station.terrain,
                 "period": [first.isoformat(), last.isoformat()] if first and last else None,
-                "n_days": int(valid.size), "model_trained": bool(trained),
+                "n_days": int(valid.size), "model_trained": bool(trained), "forecast_station": station.id in links,
             })
-            if first and (gauge_first is None or first < gauge_first):
-                gauge_first = first
-            if last and (gauge_last is None or last > gauge_last):
-                gauge_last = last
+            if first and last:
+                spans[station.id] = (first, last)
+    # 지역의 기간·전망 창은 위성 위치와 연결된 지점(화면이 장면과 함께 전망하는 지점)의 자료로 잡는다. 수위계만 있는 지점이
+    # 더 길거나 하루 앞서 있어도 창이 넓어지지 않는다 — 넓어지면 연결 지점에 자료가 없는 날을 출발일로 고르게 된다.
+    # 연결 지점이 없는 지역(수위 예측만)은 모든 지점으로 잡는다. 지점별 기간은 stations[].period 에 따로 있다.
+    focus = [s for s in stations if s["forecast_station"]] or stations
+    for item in focus:
+        span = spans.get(item["id"])
+        if span is None:
+            continue
+        if gauge_first is None or span[0] < gauge_first:
+            gauge_first = span[0]
+        if gauge_last is None or span[1] > gauge_last:
+            gauge_last = span[1]
     gauge = {
         "available": bool(stations),
         "period": [gauge_first.isoformat(), gauge_last.isoformat()] if gauge_first and gauge_last else None,
-        "n_days": max((int(s["n_days"]) for s in stations), default=0),
+        "period_scope": "forecast_stations" if any(s["forecast_station"] for s in stations) else "all_stations",
+        "n_days": max((int(s["n_days"]) for s in focus), default=0),
         "n_stations": len(stations),
         "stations": stations,
     }
@@ -386,7 +401,8 @@ def region_scenarios(
     "/regions/{region_id}/scenarios",
     summary="Data availability + forecast scenarios of a region (which dates have data, where an origin can be placed)",
     description=(
-        "서비스 화면 ④ 의 '자료가 있는 기간·시나리오' 패널용. `gauge.period`(지상 수위계 자료 기간)·`weather.period`·"
+        "서비스 화면 ④ 의 '자료가 있는 기간·시나리오' 패널용. `gauge.period`(지상 수위계 자료 기간 — 위성 위치와 연결된 지점 기준, "
+        "`gauge.period_scope`; 지점별 기간은 `gauge.stations[].period`)·`weather.period`·"
         "`satellite.scenes[]`(영상 날짜, 수위 기간 안인지)·`models.split`(학습/검증/시험)·`forecast_window`"
         "(원점 최소/최대, 최대 예측일수, 실측 비교 가능 마지막 날)·`scenarios[]`(추천 출발일: 영상 날짜·시험 연도 첫날·"
         "자료 끝 H일 전·자료 마지막 날; `available=false` 는 수위 자료 밖의 영상 날짜). `as_of` 를 주면 `requested` 에 "

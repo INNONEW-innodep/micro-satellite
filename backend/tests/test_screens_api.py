@@ -589,6 +589,24 @@ def test_scenarios_of_toy_region_lists_window_and_resolves_requested_origin(tmp_
     assert "/api/v1/regions/{region_id}/scenarios" in client.app.state.screens_api["routes"]
 
 
+def test_scenarios_window_follows_satellite_linked_stations_only(tmp_path: Path) -> None:
+    """수위계만 있는 지점이 더 일찍 시작하거나 더 늦게까지 있어도, 지역의 기간·전망 창은 위성 위치와 연결된 지점(A)의 것이다."""
+
+    client = _screens_client(tmp_path)
+    rows = [{"date": "2016-06-01", "water_level_m": 1.0}, {"date": "2017-06-01", "water_level_m": 1.1}, {"date": "2024-01-05", "water_level_m": 1.2}]
+    assert client.post("/api/v1/regions/toy/gauge/C/series", json={"rows": rows, "station": {"name": "C"}}).status_code == 200
+    sc = client.get("/api/v1/regions/toy/scenarios", params={"as_of": "2024-01-05", "horizon": 7}).json()
+    gauge = sc["gauge"]
+    assert gauge["period"] == ["2018-01-01", "2023-12-30"] and gauge["period_scope"] == "forecast_stations" and gauge["n_stations"] == 3
+    assert {s["id"]: (s["forecast_station"], s["period"]) for s in gauge["stations"]} == {
+        "A": (True, ["2018-01-01", "2023-12-30"]), "B": (False, ["2018-01-01", "2023-12-30"]), "C": (False, ["2016-06-01", "2024-01-05"]),
+    }
+    assert gauge["n_days"] == next(s["n_days"] for s in gauge["stations"] if s["id"] == "A")
+    assert sc["forecast_window"]["origin_min"] == "2018-03-02" and sc["forecast_window"]["origin_max"] == "2023-12-30"
+    assert sc["requested"]["clamped"] is True and sc["requested"]["resolved_as_of"] == "2023-12-23", "C 에만 있는 날은 지역 창 밖이다"
+    assert {s["kind"]: s["as_of"] for s in sc["scenarios"]}["latest"] == "2023-12-30"
+
+
 @pytest.mark.skipif(not (REAL_REGIONS_DIR / "geum_daecheong" / "region.json").is_file(), reason="저장소 내장 지역이 없다")
 def test_scenarios_of_builtin_daecheong_region(tmp_path: Path) -> None:
     settings = Settings(result_dir=tmp_path / "results", regions_dir=REAL_REGIONS_DIR, regions_user_dir=tmp_path / "user")
@@ -596,7 +614,10 @@ def test_scenarios_of_builtin_daecheong_region(tmp_path: Path) -> None:
     install_screens_api(client.app)
     sc = client.get("/api/v1/regions/geum_daecheong/scenarios", params={"as_of": "2026-09-20", "horizon": 30}).json()
     assert sc["gauge"]["period"] == ["2019-01-01", "2024-12-31"] and sc["gauge"]["n_stations"] == 3
+    assert sc["gauge"]["period_scope"] == "forecast_stations" and all(s["forecast_station"] for s in sc["gauge"]["stations"])
     assert all(s["model_trained"] for s in sc["gauge"]["stations"])
+    han = client.get("/api/v1/regions/han_river/scenarios").json()["gauge"]  # 위성 연결 지점이 없는 지역은 모든 지점으로 잡는다
+    assert han["period_scope"] == "all_stations" and not any(s["forecast_station"] for s in han["stations"]) and han["period"] == ["2015-01-01", "2024-12-31"]
     assert sc["weather"]["period"] == ["2015-01-01", "2024-12-31"] and sc["weather"]["station_name"] == "대전"
     assert sc["models"]["trained"] is True and sc["models"]["horizon_max"] == 30 and sc["models"]["split"]["test_start"] == "2024-01-01"
     assert sc["satellite"]["n_scenes"] == 10 and sc["satellite"]["sensors"] == ["PlanetScope"]
