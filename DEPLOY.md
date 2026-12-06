@@ -398,6 +398,7 @@ compose(`docker-compose.yml`, 설치 패키지는 `packaging/docker-compose.yml`
 | `BACKEND_LIAISON_SYSTEM_CODE` / `_ALGM_ID` | backend, chain runner | `SC000000` / `AG000000` (자리표시) | 로그의 system_code·algm_id — 통합 측 배정값으로 교체 |
 | `BACKEND_LIAISON_TIMEOUT_S` | backend | 5 | 로그 전송 제한 시간 |
 | `SMSS_NET` | docker-compose.smss-net.yml | `smss-net` | 3세부와 공유하는 외부 도커 네트워크 이름 |
+| `BACKEND_DOWNLOADS_DIR` / `BACKEND_DOWNLOADS_TOKEN` | backend | 없음 → 받기 링크 꺼짐 | 받기 링크 `/dl/{토큰}/{파일}` 로 내줄 폴더(컨테이너 경로)와 링크에 들어가는 임의 문자열(16자 이상). 아래 '받기 링크' 절 |
 | `WATER_API_URL` | ui_next, entrypoint | `http://localhost:8000` (컨테이너 `http://127.0.0.1:8000`) | UI가 부르는 백엔드 |
 | `BACKEND_HOST`/`BACKEND_PORT`/`UI_HOST`/`UI_PORT` | entrypoint, run.sh | `0.0.0.0`/8000/`0.0.0.0`/8501 | 바인드 주소 |
 
@@ -464,6 +465,49 @@ scripts/package/build_release.sh --no-build    # 런타임 이미지는 그대�
 주의: 패키지 compose 는 `packaging/docker-compose.yml` 로 따로 있다. 개발 compose 에 환경변수를 더하면
 `backend/tests/test_packaging.py` 가 패키지 compose 에도 있는지 검사한다. `.dockerignore` 가 DEPLOY.md·docs·packaging 을
 이미지에서 뺀다 — 코드가 읽는 파일을 그쪽에 두지 말 것.
+
+## 받기 링크 — 설치 패키지를 링크로 내려받기 (2026-12-07)
+
+서버 폴더에 둔 큰 파일(설치 패키지)을 현장에서 브라우저나 `curl` 로 바로 받게 하는 선택 기능이다.
+기본은 꺼져 있고, 환경변수 두 개가 모두 있을 때만 파일을 내준다(`backend/app/downloads.py`).
+
+```
+GET|HEAD /dl/{토큰}/{파일 이름}
+```
+
+- **API 인증이 아니다.** `/api/v1` 은 그대로 인증 없이 쓴다. 이 경로만 "링크를 가진 사람"으로 좁힌다.
+  링크를 아는 사람은 누구나 받을 수 있으므로 링크를 저장소·문서에 적지 않고, 받을 사람에게만 따로 전한다.
+- 폴더 바로 아래 파일만 내준다. 목록은 주지 않고, 하위 폴더·숨김 파일·폴더 밖을 가리키는 링크는 내주지 않는다.
+- 이어받기가 된다(Range). 브라우저 이어받기, `curl -C -`, `wget -c`.
+- 토큰이 틀리거나 파일이 없거나 기능이 꺼져 있으면 모두 같은 404 다.
+- 토큰이 든 경로는 `/api/v1/errors/recent` 와 오류 로그에 `/dl/***` 로만 남는다. 컨테이너 접근 로그
+  (`docker compose logs watercast`)에는 요청 경로가 그대로 찍히므로 서버 계정이 있는 사람은 볼 수 있다.
+
+켜기 — 서버에만 두는 `docker-compose.override.yml`(저장소에 넣지 않는다, `chmod 600`):
+
+```yaml
+services:
+  watercast:
+    environment:
+      - BACKEND_DOWNLOADS_DIR=/app/downloads
+      - BACKEND_DOWNLOADS_TOKEN=<임의 문자열>      # python3 -c "import secrets; print(secrets.token_hex(16))"
+    volumes:
+      - /mnt/disk1/packages/watercast_pkg:/app/downloads:ro
+```
+
+```bash
+cd ~/ssteam/watercast && docker compose up -d      # override 파일은 -f 없이 실행할 때 자동으로 합쳐진다
+```
+
+받는 쪽:
+
+```bash
+curl -fL -C - -O "https://wc-api.semyeongsoft.com/dl/<토큰>/watercast-0.2.0-20261204.tar.gz"
+curl -fL -O      "https://wc-api.semyeongsoft.com/dl/<토큰>/watercast-0.2.0-20261204.tar.gz.sha256"
+sha256sum -c watercast-0.2.0-20261204.tar.gz.sha256      # 끊기면 첫 줄을 다시 실행하면 이어받는다
+```
+
+끄기는 override 파일을 지우고 `docker compose up -d`. 옛 링크만 막으려면 토큰을 바꾸고 다시 올린다.
 
 ## 입구 하나짜리 장면 파이프라인과 쉬운 화면 (2026-10-03)
 
