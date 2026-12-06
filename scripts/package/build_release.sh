@@ -117,6 +117,8 @@ log "5/7 스크립트·설정·문서"
 cp packaging/*.sh packaging/docker-compose.yml packaging/docker-compose.smss-net.yml packaging/.env.example "$OUT/"
 sed -i "s|watercast-runtime:0.2.0|$IMAGE|g" "$OUT/docker-compose.yml" "$OUT/.env.example" "$OUT/common.sh"
 cp packaging/README_설치.md "$OUT/README_설치.md"
+# 처음 설치 한 장 — 명령을 그대로 붙여 넣을 수 있게 파일 이름 자리표시를 이 패키지 이름으로 바꿔 넣는다
+sed "s|watercast-<버전>-<날짜>|$NAME|g" packaging/처음_설치_순서.md > "$OUT/처음_설치_순서.md"
 cp packaging/배포_실행순서.md "$OUT/배포_실행순서.md"
 cp packaging/패키지_안내.md "$OUT/패키지_안내.md"
 cp packaging/현장_배포_절차.md "$OUT/현장_배포_절차.md"

@@ -67,6 +67,14 @@ def test_release_layout_runtime_image_plus_app_bundle() -> None:
         assert key in field, key
     assert "3-2절" in (PKG / "배포_실행순서.md").read_text(encoding="utf-8") and "3-2절" in (PKG / "README_설치.md").read_text(encoding="utf-8")
     assert "BACKEND_HOST_ROOT=" in (PKG / "postcheck.sh").read_text(encoding="utf-8")
+    # 2026-12-07: 새 서버에 처음 설치할 때 따라 하는 한 장 — 묶음에 들어가고(파일 이름 자리표시는 빌드가 채운다) 순서의 명령이 다 있다
+    first = (PKG / "처음_설치_순서.md").read_text(encoding="utf-8")
+    assert "packaging/처음_설치_순서.md" in build and '"$OUT/처음_설치_순서.md"' in build and "watercast-<버전>-<날짜>" in first
+    for key in ("sha256sum -c", "cp .env.example .env", "RUN_AS=", "KMA_API_KEY", "./install.sh", "./postcheck.sh", "refresh_feeds.py --check",
+                "--feeds hourly --hourly-init 60", "add_gauge_station.py --region geum_daecheong --code 3008695", "--print-cron", "./gpu_check.sh", "인증이 없다"):
+        assert key in first, key
+    for doc in ("README_설치.md", "배포_실행순서.md", "현장_배포_절차.md", "패키지_안내.md"):
+        assert "처음_설치_순서.md" in (PKG / doc).read_text(encoding="utf-8"), doc
     # 2026-10-26: 탐지 엔진(wbms 이미지·모델·입력 영상·보조자료)은 기본 포함 — 1세부 연동 패키지는 하나다. --lite 만 예외
     assert "WITH_WBMS=1; BUILD=1" in build and "--lite" in build and "wbms-0.13.tar.gz" in build and "-detect.tar.gz" not in build
     install = (PKG / "install.sh").read_text(encoding="utf-8")
