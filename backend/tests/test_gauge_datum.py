@@ -293,7 +293,11 @@ def test_builtin_datum_files_parse_and_leave_training_period_untouched(tmp_path:
         assert item.shifts[0].effective_from.date() == dt.date(2026, 1, 1)
     assert load_datum(REAL_REGIONS_DIR / "seomjin_river" / "gauge" / "datum.json")["읍내리"].shifts[0].estimated is True
     daecheong = load_datum(REAL_REGIONS_DIR / "geum_daecheong" / "gauge" / "datum.json")
-    assert {v.reference.get("kind") for v in daecheong.values()} == {"elevation"} and all(not v.shifts for v in daecheong.values())
+    # 댐 세 지점은 해발(EL.m), 금강1교는 수위표 읽음값(영점표고 EL.22.26 m). 단차는 없다
+    assert {k: v.reference.get("kind") for k, v in daecheong.items()} == {
+        "대청댐": "elevation", "대청조정지댐": "elevation", "대청댐방수로": "elevation", "금강1교": "staff_gauge",
+    } and all(not v.shifts for v in daecheong.values())
+    assert daecheong["금강1교"].source_code == "3008695" and daecheong["금강1교"].reference["zero_elevation_el_m"] == pytest.approx(22.26)
 
     registry = RegionRegistry(REAL_REGIONS_DIR, tmp_path / "user")
     series_set = registry.load_series("nakdong_busan")

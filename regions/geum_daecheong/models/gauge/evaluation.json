@@ -1,7 +1,7 @@
 {
  "schema": "watercast.gauge.evaluation/1",
  "region_id": "geum_daecheong",
- "generated_at": "2026-09-08T11:08:46+00:00",
+ "generated_at": "2026-12-06T15:56:06+00:00",
  "split": {
   "train_end": "2020-12-31",
   "val_start": "2021-01-01",
@@ -9,8 +9,174 @@
   "test_start": "2024-01-01",
   "test_end": "2024-12-31"
  },
- "n_stations": 3,
+ "n_stations": 4,
  "rows": [
+  {
+   "station_id": "금강1교",
+   "station_name": "금강1교",
+   "terrain": "dam_downstream",
+   "horizon": 1,
+   "forecaster_id": "ensemble_mean",
+   "forecaster_name": "계열 앙상블 평균",
+   "hparams": {
+    "members": "linear"
+   },
+   "val_rmse": 0.12479833410517148,
+   "test_n": 366,
+   "test_mse": 0.030560505199235647,
+   "test_rmse": 0.1748156320219552,
+   "test_mae": 0.0554956605199546,
+   "persistence_test_rmse": 0.18017597954932116,
+   "persistence_test_mse": 0.03246338360655739,
+   "climatology_test_rmse": 0.4958487853926621,
+   "skill_vs_persistence": 0.05861614520482017,
+   "regime_shift_flag": false,
+   "test_mean_shift_sigma": 0.016537577901957944,
+   "uses_weather": true,
+   "weather_gain_ratio": -0.011588684046989317
+  },
+  {
+   "station_id": "금강1교",
+   "station_name": "금강1교",
+   "terrain": "dam_downstream",
+   "horizon": 3,
+   "forecaster_id": "mean_reversion",
+   "forecaster_name": "평균 회귀 AR(1)",
+   "hparams": {
+    "window": null
+   },
+   "val_rmse": 0.2501481983883895,
+   "test_n": 366,
+   "test_mse": 0.12160287478113524,
+   "test_rmse": 0.34871603745904095,
+   "test_mae": 0.1293220570508817,
+   "persistence_test_rmse": 0.3721054939582051,
+   "persistence_test_mse": 0.1384624986338798,
+   "climatology_test_rmse": 0.49585400526596185,
+   "skill_vs_persistence": 0.12176310567184323,
+   "regime_shift_flag": false,
+   "test_mean_shift_sigma": 0.016537577901957944,
+   "uses_weather": false,
+   "weather_gain_ratio": -0.028782427255370835
+  },
+  {
+   "station_id": "금강1교",
+   "station_name": "금강1교",
+   "terrain": "dam_downstream",
+   "horizon": 5,
+   "forecaster_id": "mean_reversion",
+   "forecaster_name": "평균 회귀 AR(1)",
+   "hparams": {
+    "window": null
+   },
+   "val_rmse": 0.31696964956348506,
+   "test_n": 366,
+   "test_mse": 0.20244390729799508,
+   "test_rmse": 0.44993767045891486,
+   "test_mae": 0.1879830603367034,
+   "persistence_test_rmse": 0.5096469957731002,
+   "persistence_test_mse": 0.25974006030054647,
+   "climatology_test_rmse": 0.4958597910087619,
+   "skill_vs_persistence": 0.22059035843856256,
+   "regime_shift_flag": false,
+   "test_mean_shift_sigma": 0.016537577901957944,
+   "uses_weather": false,
+   "weather_gain_ratio": 0.008416247400429122
+  },
+  {
+   "station_id": "금강1교",
+   "station_name": "금강1교",
+   "terrain": "dam_downstream",
+   "horizon": 7,
+   "forecaster_id": "ensemble_mean",
+   "forecaster_name": "계열 앙상블 평균",
+   "hparams": {
+    "members": "all"
+   },
+   "val_rmse": 0.365384547986951,
+   "test_n": 366,
+   "test_mse": 0.23807658791313682,
+   "test_rmse": 0.48793092535023525,
+   "test_mae": 0.2187912389763585,
+   "persistence_test_rmse": 0.5919550605312236,
+   "persistence_test_mse": 0.3504107936885246,
+   "climatology_test_rmse": 0.49586584648374465,
+   "skill_vs_persistence": 0.3205786117286106,
+   "regime_shift_flag": false,
+   "test_mean_shift_sigma": 0.016537577901957944,
+   "uses_weather": true,
+   "weather_gain_ratio": 0.0007849900978238455
+  },
+  {
+   "station_id": "금강1교",
+   "station_name": "금강1교",
+   "terrain": "dam_downstream",
+   "horizon": 10,
+   "forecaster_id": "ensemble_mean",
+   "forecaster_name": "계열 앙상블 평균",
+   "hparams": {
+    "members": "linear"
+   },
+   "val_rmse": 0.4017641552403843,
+   "test_n": 366,
+   "test_mse": 0.2546982093784716,
+   "test_rmse": 0.5046763412113466,
+   "test_mae": 0.2502468597533291,
+   "persistence_test_rmse": 0.669201491461924,
+   "persistence_test_mse": 0.44783063617486346,
+   "climatology_test_rmse": 0.495875225668935,
+   "skill_vs_persistence": 0.4312622031534704,
+   "regime_shift_flag": false,
+   "test_mean_shift_sigma": 0.016537577901957944,
+   "uses_weather": true,
+   "weather_gain_ratio": -0.003589666774673872
+  },
+  {
+   "station_id": "금강1교",
+   "station_name": "금강1교",
+   "terrain": "dam_downstream",
+   "horizon": 14,
+   "forecaster_id": "ensemble_mean",
+   "forecaster_name": "계열 앙상블 평균",
+   "hparams": {
+    "members": "linear"
+   },
+   "val_rmse": 0.4199825419489969,
+   "test_n": 366,
+   "test_mse": 0.2635400702800199,
+   "test_rmse": 0.5133615395411112,
+   "test_mae": 0.27805259604205984,
+   "persistence_test_rmse": 0.736813884215463,
+   "persistence_test_mse": 0.5428946999726777,
+   "climatology_test_rmse": 0.4956961181870653,
+   "skill_vs_persistence": 0.5145650338946335,
+   "regime_shift_flag": false,
+   "test_mean_shift_sigma": 0.016537577901957944,
+   "uses_weather": true,
+   "weather_gain_ratio": -0.011867956237364474
+  },
+  {
+   "station_id": "금강1교",
+   "station_name": "금강1교",
+   "terrain": "dam_downstream",
+   "horizon": 30,
+   "forecaster_id": "climatology",
+   "forecaster_name": "계절 평년값",
+   "hparams": {},
+   "val_rmse": 0.40006911838795955,
+   "test_n": 366,
+   "test_mse": 0.24562111300614525,
+   "test_rmse": 0.49560176856640176,
+   "test_mae": 0.2705201281570221,
+   "persistence_test_rmse": 0.6855606170063768,
+   "persistence_test_mse": 0.46999335959016403,
+   "climatology_test_rmse": 0.49560176856640176,
+   "skill_vs_persistence": 0.47739450357271473,
+   "regime_shift_flag": false,
+   "test_mean_shift_sigma": 0.016537577901957944,
+   "uses_weather": false,
+   "weather_gain_ratio": -0.012747691501848402
+  },
   {
    "station_id": "대청댐",
    "station_name": "대청댐",
@@ -530,6 +696,11 @@
   }
  ],
  "winners_by_terrain": {
+  "dam_downstream": {
+   "ensemble_mean": 4,
+   "mean_reversion": 2,
+   "climatology": 1
+  },
   "reservoir": {
    "analog_knn": 3,
    "neural_gru": 2,
@@ -549,290 +720,650 @@
  "model_summary": {
   "analog_knn": {
    "1": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 1,
-    "mean_rmse": 0.2670152528214256,
-    "median_rmse": 0.232982494955744,
-    "mean_mse": 0.07384159699362393,
-    "mean_mae": 0.09947155464480857,
-    "mean_skill": 0.07575720399963719,
-    "median_skill": 0.08080826512652917
+    "mean_rmse": 0.24478015878149967,
+    "median_rmse": 0.23135929099914204,
+    "mean_mse": 0.06330886316973981,
+    "mean_mae": 0.0863318394808742,
+    "mean_skill": 0.06261460242570757,
+    "median_skill": 0.07043956478533292
    },
    "3": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 1,
-    "mean_rmse": 0.4771904964243019,
-    "median_rmse": 0.35591641150282627,
-    "mean_mse": 0.284918792547359,
-    "mean_mae": 0.20276418943533717,
-    "mean_skill": 0.14744150805706768,
-    "median_skill": 0.15250427510516773
+    "mean_rmse": 0.4452191445354652,
+    "median_rmse": 0.3526107501858907,
+    "mean_mse": 0.24419260568795645,
+    "mean_mae": 0.18020346994535533,
+    "mean_skill": 0.14027952173778574,
+    "median_skill": 0.13564891894255382
    },
    "5": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 1,
-    "mean_rmse": 0.5925062346324937,
-    "median_rmse": 0.43168418110258283,
-    "mean_mse": 0.4615909227315799,
-    "mean_mae": 0.2700921083788706,
-    "mean_skill": 0.20584537843318382,
-    "median_skill": 0.22069846957220285
+    "mean_rmse": 0.5610146927504771,
+    "median_rmse": 0.449112124103505,
+    "mean_mse": 0.4006081006021358,
+    "mean_mae": 0.2450262684426229,
+    "mean_skill": 0.19488647503288992,
+    "median_skill": 0.19135411720210554
    },
    "7": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 0,
-    "mean_rmse": 0.6600266563990358,
-    "median_rmse": 0.444423947758815,
-    "mean_mse": 0.6035054414800333,
-    "mean_mae": 0.3279115282331511,
-    "mean_skill": 0.18648216911055074,
-    "median_skill": 0.2454902548886242
+    "mean_rmse": 0.6277699176236451,
+    "median_rmse": 0.487711824528144,
+    "mean_mse": 0.5231192518045262,
+    "mean_mae": 0.2988729904371584,
+    "mean_skill": 0.18869724501549928,
+    "median_skill": 0.22041636380948454
    },
    "10": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 0,
-    "mean_rmse": 0.706112174516862,
-    "median_rmse": 0.42149039178711095,
-    "mean_mse": 0.7247964906474889,
-    "mean_mae": 0.38505733424408,
-    "mean_skill": 0.1646647312506213,
-    "median_skill": 0.2161028212704722
+    "mean_rmse": 0.6742167377923148,
+    "median_rmse": 0.500010409702892,
+    "mean_mse": 0.6272717319057778,
+    "mean_mae": 0.35188740915300537,
+    "mean_skill": 0.18665477947462725,
+    "median_skill": 0.23436387270855863
    },
    "14": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 0,
-    "mean_rmse": 0.7508277694850524,
-    "median_rmse": 0.3803910328539343,
-    "mean_mse": 0.8583750544259418,
-    "mean_mae": 0.44586390892531885,
-    "mean_skill": 0.16530820083747919,
-    "median_skill": 0.18302244174072158
+    "mean_rmse": 0.7140315632894496,
+    "median_rmse": 0.49201698877828776,
+    "mean_mse": 0.7348774919917753,
+    "mean_mae": 0.41157267554644816,
+    "mean_skill": 0.2061839679020603,
+    "median_skill": 0.25591685541826265
    },
    "30": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 0,
-    "mean_rmse": 0.8722913978278792,
-    "median_rmse": 0.39988363497800705,
-    "mean_mse": 1.2126718382489792,
-    "mean_mae": 0.6003987422586522,
-    "mean_skill": 0.1029829417338541,
-    "median_skill": 0.22946280106936334
+    "mean_rmse": 0.7814934939257342,
+    "median_rmse": 0.45449170859865307,
+    "mean_mse": 0.9742995257506688,
+    "mean_mae": 0.5146437151639346,
+    "mean_skill": 0.18937217961057418,
+    "median_skill": 0.2720374518078585
    }
   },
   "climatology": {
    "1": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 0,
-    "mean_rmse": 0.9167861180011867,
-    "median_rmse": 0.3818121119672803,
-    "mean_mse": 1.501923002148131,
-    "mean_mae": 0.6915577059648252,
-    "mean_skill": -11.804558881603983,
-    "median_skill": -1.5961876202398289
+    "mean_rmse": 0.8115517848490555,
+    "median_rmse": 0.43883044867997123,
+    "mean_mse": 1.1879087561049426,
+    "mean_mae": 0.5866394443594434,
+    "mean_skill": -10.496829448891814,
+    "median_skill": -4.084914385497568
    },
    "3": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 0,
-    "mean_rmse": 0.9169831057434807,
-    "median_rmse": 0.38180145081400974,
-    "mean_mse": 1.5026956605811295,
-    "mean_mae": 0.691567946357967,
-    "mean_skill": -1.6640285275347362,
-    "median_skill": -0.03192449413837761
+    "mean_rmse": 0.8117008306241011,
+    "median_rmse": 0.4388277280399858,
+    "mean_mse": 1.1884895440704213,
+    "mean_mae": 0.5866551393258063,
+    "mean_skill": -1.441952418426441,
+    "median_skill": -0.40382429261996644
    },
    "5": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 0,
-    "mean_rmse": 0.9171370662024918,
-    "median_rmse": 0.3817782706969792,
-    "mean_mse": 1.5033561627931118,
-    "mean_mae": 0.6916292879773783,
-    "mean_skill": -0.5871863088975564,
-    "median_skill": 0.21116638425676737
+    "mean_rmse": 0.8118177474040593,
+    "median_rmse": 0.43881903085287055,
+    "mean_mse": 1.1889863551796471,
+    "mean_mae": 0.5867097338069996,
+    "mean_skill": -0.4270464607648865,
+    "median_skill": 0.13226973394494523
    },
    "7": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 0,
-    "mean_rmse": 0.9172600292327057,
-    "median_rmse": 0.3817412140655682,
-    "mean_mse": 1.5039036399616326,
-    "mean_mae": 0.6917521531648854,
-    "mean_skill": -0.3390522767461659,
-    "median_skill": 0.2429406527583191
+    "mean_rmse": 0.8119114835454654,
+    "median_rmse": 0.43880353027465646,
+    "mean_mse": 1.1893984643984847,
+    "mean_mae": 0.5868105673709185,
+    "mean_skill": -0.17971398195142205,
+    "median_skill": 0.2706207775955644
    },
    "10": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 0,
-    "mean_rmse": 0.9173797112104589,
-    "median_rmse": 0.38166347912163545,
-    "mean_mse": 1.5044987556425446,
-    "mean_mae": 0.6920179553026228,
-    "mean_skill": -0.1943062294209893,
-    "median_skill": 0.3020661989014394
+    "mean_rmse": 0.8120035898250779,
+    "median_rmse": 0.43876935239528525,
+    "mean_mse": 1.1898471265899628,
+    "mean_mae": 0.5870226739460571,
+    "mean_skill": -0.032998217119124706,
+    "median_skill": 0.3649636673322662
    },
    "14": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 0,
-    "mean_rmse": 0.9175708275140563,
-    "median_rmse": 0.381686070088747,
-    "mean_mse": 1.5050139596950265,
-    "mean_mae": 0.6928702004136006,
-    "mean_skill": -0.07711920780962393,
-    "median_skill": 0.4016412562621039
+    "mean_rmse": 0.8121021501823085,
+    "median_rmse": 0.4386910941379062,
+    "mean_mse": 1.1901891301677012,
+    "mean_mae": 0.5874182458082067,
+    "mean_skill": 0.07901036372144474,
+    "median_skill": 0.4056960803258735
    },
    "30": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.9171020688138944,
-    "median_rmse": 0.38099872072754853,
-    "mean_mse": 1.5053231445251498,
-    "mean_mae": 0.6944893702768454,
-    "mean_skill": 0.11199677819513709,
-    "median_skill": 0.37781977468076755
+    "n_stations": 4,
+    "selected_count": 1,
+    "mean_rmse": 0.8117269937520213,
+    "median_rmse": 0.43830024464697515,
+    "mean_mse": 1.1903976366453988,
+    "mean_mae": 0.5884970597468896,
+    "mean_skill": 0.2033462095395315,
+    "median_skill": 0.42760713912674114
    }
   },
   "ensemble_mean": {
    "1": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.2623220212655796,
-    "median_rmse": 0.2314997806976082,
-    "mean_mse": 0.07113640348530537,
-    "mean_mae": 0.10876261664215718,
-    "mean_skill": 0.10641036388427612,
-    "median_skill": 0.0979839838058213
+    "n_stations": 4,
+    "selected_count": 1,
+    "mean_rmse": 0.24044542395467347,
+    "median_rmse": 0.22828761249016344,
+    "mean_mse": 0.06099242891378794,
+    "mean_mae": 0.09544587761160653,
+    "mean_skill": 0.09446180921441213,
+    "median_skill": 0.09790229370466541
    },
    "3": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 0,
-    "mean_rmse": 0.4655374486253936,
-    "median_rmse": 0.3310680827057373,
-    "mean_mse": 0.2748733056472396,
-    "mean_mae": 0.21939180274265327,
-    "mean_skill": 0.1968003319116232,
-    "median_skill": 0.2299563082051581
+    "mean_rmse": 0.43350587378624045,
+    "median_rmse": 0.3342396159872592,
+    "mean_mse": 0.23461655014814964,
+    "mean_mae": 0.1973198791837356,
+    "mean_skill": 0.19204588444129603,
+    "median_skill": 0.2038694251177363
    },
    "5": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 1,
-    "mean_rmse": 0.5727996490598039,
-    "median_rmse": 0.3825630465138683,
-    "mean_mse": 0.4464444655345096,
-    "mean_mae": 0.2866563264153043,
-    "mean_skill": 0.2781654746207298,
-    "median_skill": 0.3237867036688554
+    "mean_rmse": 0.5395440561053898,
+    "median_rmse": 0.41117016187800787,
+    "mean_mse": 0.3831843625455113,
+    "mean_mae": 0.26204221204449596,
+    "mean_skill": 0.2724725614610841,
+    "median_skill": 0.28959026282550115
    },
    "7": {
-    "n_stations": 3,
-    "selected_count": 1,
-    "mean_rmse": 0.6107985892506432,
-    "median_rmse": 0.3834713602051227,
-    "mean_mse": 0.5282937086730429,
-    "mean_mae": 0.33206068187923327,
-    "mean_skill": 0.3115382616749442,
-    "median_skill": 0.33334207784474557
+    "n_stations": 4,
+    "selected_count": 2,
+    "mean_rmse": 0.5800816732755412,
+    "median_rmse": 0.43570114277767896,
+    "mean_mse": 0.45573942848306637,
+    "mean_mae": 0.3037433211535146,
+    "mean_skill": 0.3137983491883608,
+    "median_skill": 0.32696034478667807
    },
    "10": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.6415413895196239,
-    "median_rmse": 0.37169974393318517,
-    "mean_mse": 0.6030922920498184,
-    "mean_mae": 0.38148569312824354,
-    "mean_skill": 0.31359813964567046,
-    "median_skill": 0.34049584732583416
+    "n_stations": 4,
+    "selected_count": 1,
+    "mean_rmse": 0.6073251274425546,
+    "median_rmse": 0.4381880425722659,
+    "mean_mse": 0.5159937713819817,
+    "mean_mae": 0.34867598478451495,
+    "mean_skill": 0.3430141555226205,
+    "median_skill": 0.3858790252396523
    },
    "14": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.673027773120586,
-    "median_rmse": 0.37453758269850723,
-    "mean_mse": 0.6699661424897029,
-    "mean_mae": 0.43726676664672687,
-    "mean_skill": 0.31453571211042936,
-    "median_skill": 0.3577806419021352
+    "n_stations": 4,
+    "selected_count": 1,
+    "mean_rmse": 0.6331112147257174,
+    "median_rmse": 0.4439495611198092,
+    "mean_mse": 0.5683596244372824,
+    "mean_mae": 0.3974632239955601,
+    "mean_skill": 0.3645430425564804,
+    "median_skill": 0.3947168575508345
    },
    "30": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 0,
-    "mean_rmse": 0.7277801026899899,
-    "median_rmse": 0.3815124921712039,
-    "mean_mse": 0.8099166812563273,
-    "mean_mae": 0.537955832254555,
-    "mean_skill": 0.34641940405881333,
-    "median_skill": 0.3761406406436403
+    "mean_rmse": 0.669921386285842,
+    "median_rmse": 0.43892886462230096,
+    "mean_mse": 0.6690271595336075,
+    "mean_mae": 0.47242593932777904,
+    "mean_skill": 0.37877089607613,
+    "median_skill": 0.4244071667810702
    }
   },
   "mean_reversion": {
    "1": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 2,
-    "mean_rmse": 0.26890781545841375,
-    "median_rmse": 0.2289151843976902,
-    "mean_mse": 0.07584019660251734,
-    "mean_mae": 0.10931939715142808,
-    "mean_skill": 0.07235236398130629,
-    "median_skill": 0.09904429426955974
+    "mean_rmse": 0.24608092949556615,
+    "median_rmse": 0.2269189669477902,
+    "mean_mse": 0.06476561157061012,
+    "mean_mae": 0.09440598917135644,
+    "mean_skill": 0.06136093874668325,
+    "median_skill": 0.06371547865618693
    },
    "3": {
-    "n_stations": 3,
-    "selected_count": 2,
-    "mean_rmse": 0.4763558099709669,
-    "median_rmse": 0.3310362466070721,
-    "mean_mse": 0.2922778624755807,
-    "mean_mae": 0.2171967360617132,
-    "mean_skill": 0.17084069590892656,
-    "median_skill": 0.22445207428228353
+    "n_stations": 4,
+    "selected_count": 3,
+    "mean_rmse": 0.44444586684298537,
+    "median_rmse": 0.3398761420330565,
+    "mean_mse": 0.2496091155519693,
+    "mean_mae": 0.19522806630900533,
+    "mean_skill": 0.15857129834965572,
+    "median_skill": 0.17310758997706338
    },
    "5": {
-    "n_stations": 3,
-    "selected_count": 1,
-    "mean_rmse": 0.590000776097637,
-    "median_rmse": 0.3746166854834059,
-    "mean_mse": 0.48359557102345424,
-    "mean_mae": 0.2860067603923334,
-    "mean_skill": 0.2451709127946843,
-    "median_skill": 0.2889197456839925
+    "n_stations": 4,
+    "selected_count": 2,
+    "mean_rmse": 0.5549849996879564,
+    "median_rmse": 0.41227717797116037,
+    "mean_mse": 0.41330765509208944,
+    "mean_mae": 0.2615008353784259,
+    "mean_skill": 0.23902577420565388,
+    "median_skill": 0.2547550520612775
    },
    "7": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 0,
-    "mean_rmse": 0.6332016669429631,
-    "median_rmse": 0.3849125668260833,
-    "mean_mse": 0.5766841520418139,
-    "mean_mae": 0.33079821687764066,
-    "mean_skill": 0.2689810310540525,
-    "median_skill": 0.2991806869897179
+    "mean_rmse": 0.6002142255002036,
+    "median_rmse": 0.4430822339990042,
+    "mean_mse": 0.4953264811384777,
+    "mean_mae": 0.30349442795544773,
+    "mean_skill": 0.27247940265787196,
+    "median_skill": 0.29107760222952406
    },
    "10": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 1,
-    "mean_rmse": 0.6648451488736798,
-    "median_rmse": 0.3746944791595,
-    "mean_mse": 0.6600747345368417,
-    "mean_mae": 0.3782798256425168,
-    "mean_skill": 0.27738772675095696,
-    "median_skill": 0.33123568196640807
+    "mean_rmse": 0.6330745051346884,
+    "median_rmse": 0.4562285265386071,
+    "mean_mse": 0.5673531973792826,
+    "mean_mae": 0.348505992554451,
+    "mean_skill": 0.2966022050324509,
+    "median_skill": 0.3427406609216703
    },
    "14": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 1,
-    "mean_rmse": 0.6902788955407543,
-    "median_rmse": 0.36796916264078283,
-    "mean_mse": 0.7256912977163797,
-    "mean_mae": 0.4247412304285901,
-    "mean_skill": 0.3015010874852886,
-    "median_skill": 0.38291713168120534
+    "mean_rmse": 0.6554656578433264,
+    "median_rmse": 0.459497553695913,
+    "mean_mse": 0.6201758712344797,
+    "mean_mae": 0.3918888739442641,
+    "mean_skill": 0.33630607165438253,
+    "median_skill": 0.41181907792143485
    },
    "30": {
-    "n_stations": 3,
+    "n_stations": 4,
     "selected_count": 1,
-    "mean_rmse": 0.732875584966891,
-    "median_rmse": 0.3903088908798572,
-    "mean_mse": 0.8235718266867121,
-    "mean_mae": 0.5138323306887161,
-    "mean_skill": 0.33884602031735844,
-    "median_skill": 0.3470407818589524
+    "mean_rmse": 0.67984859198421,
+    "median_rmse": 0.4555382519580121,
+    "mean_mse": 0.6854785967118808,
+    "mean_mae": 0.45656953987409177,
+    "mean_skill": 0.359877739448743,
+    "median_skill": 0.3850068393509246
+   }
+  },
+  "ridge_ar": {
+   "1": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.24602816790369944,
+    "median_rmse": 0.23029616666337474,
+    "mean_mse": 0.06395283599458751,
+    "mean_mae": 0.1030234953440031,
+    "mean_skill": 0.05150431180790066,
+    "median_skill": 0.06751318308388443
+   },
+   "3": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.4385460767622317,
+    "median_rmse": 0.33703239533753804,
+    "mean_mse": 0.2388530262664038,
+    "mean_mae": 0.2098671491134315,
+    "mean_skill": 0.16820397223511552,
+    "median_skill": 0.165336827335346
+   },
+   "5": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.545394871634752,
+    "median_rmse": 0.40913486374871927,
+    "mean_mse": 0.391402088658462,
+    "mean_mae": 0.2745638265823155,
+    "mean_skill": 0.25258523198511507,
+    "median_skill": 0.2572062699401113
+   },
+   "7": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.5863407155091436,
+    "median_rmse": 0.43190180945045875,
+    "mean_mse": 0.46701287930482044,
+    "mean_mae": 0.31854525917074766,
+    "mean_skill": 0.29524467258341147,
+    "median_skill": 0.3005895112248642
+   },
+   "10": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.6154109345855068,
+    "median_rmse": 0.43744643451860676,
+    "mean_mse": 0.5320397720534058,
+    "mean_mae": 0.3655557612524687,
+    "mean_skill": 0.324021392377559,
+    "median_skill": 0.36048743193790495
+   },
+   "14": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.6389298067046195,
+    "median_rmse": 0.43890731391943255,
+    "mean_mse": 0.5847328489003041,
+    "mean_mae": 0.4140857066802464,
+    "mean_skill": 0.35538790088270716,
+    "median_skill": 0.3916701340109952
+   },
+   "30": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.6892561160164483,
+    "median_rmse": 0.4395089129859103,
+    "mean_mse": 0.7238409737084509,
+    "mean_mae": 0.49828832369789317,
+    "mean_skill": 0.3542210638605412,
+    "median_skill": 0.41731789510116035
+   }
+  },
+  "ridge_arx": {
+   "1": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.24190008518277395,
+    "median_rmse": 0.2300621943103656,
+    "mean_mse": 0.06129266225455022,
+    "mean_mae": 0.10324777636440512,
+    "mean_skill": 0.07531909492168046,
+    "median_skill": 0.08393406950579096
+   },
+   "3": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.43080503315020713,
+    "median_rmse": 0.3325997303927746,
+    "mean_mse": 0.22826619107315418,
+    "mean_mae": 0.20461584422420187,
+    "mean_skill": 0.18996175410425517,
+    "median_skill": 0.17566131820585734
+   },
+   "5": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.5385399136762118,
+    "median_rmse": 0.4042493457310171,
+    "mean_mse": 0.3793239934800896,
+    "mean_mae": 0.2675710081189427,
+    "mean_skill": 0.2666719229286869,
+    "median_skill": 0.2685651627614834
+   },
+   "7": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.5796127434675757,
+    "median_rmse": 0.43005228101877246,
+    "mean_mse": 0.4535043331557766,
+    "mean_mae": 0.31057744445249297,
+    "mean_skill": 0.3083360482567251,
+    "median_skill": 0.30958198729882663
+   },
+   "10": {
+    "n_stations": 4,
+    "selected_count": 1,
+    "mean_rmse": 0.6063395571884352,
+    "median_rmse": 0.4302425977600748,
+    "mean_mse": 0.5149528913634421,
+    "mean_mae": 0.35609699962321045,
+    "mean_skill": 0.34026740613378736,
+    "median_skill": 0.3781567334114056
+   },
+   "14": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.6370002420095934,
+    "median_rmse": 0.4377868978367923,
+    "mean_mse": 0.5804399049045695,
+    "mean_mae": 0.40815417257828635,
+    "mean_skill": 0.3575962161575018,
+    "median_skill": 0.38754179716852594
+   },
+   "30": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.6885196385966034,
+    "median_rmse": 0.44113032094963056,
+    "mean_mse": 0.7229166397885761,
+    "mean_mae": 0.4938338788716544,
+    "mean_skill": 0.35623001268552246,
+    "median_skill": 0.42013282880894876
+   }
+  },
+  "ridge_arx_season": {
+   "1": {
+    "n_stations": 1,
+    "selected_count": 0,
+    "mean_rmse": 0.17341978287006896,
+    "median_rmse": 0.17341978287006896,
+    "mean_mse": 0.030074421090701867,
+    "mean_mae": 0.05973257836691415,
+    "mean_skill": 0.07358944911007281,
+    "median_skill": 0.07358944911007281
+   },
+   "3": {
+    "n_stations": 1,
+    "selected_count": 0,
+    "mean_rmse": 0.32767013839932,
+    "median_rmse": 0.32767013839932,
+    "mean_mse": 0.10736771959862952,
+    "mean_mae": 0.139969850695609,
+    "mean_skill": 0.2245718468324811,
+    "median_skill": 0.2245718468324811
+   },
+   "5": {
+    "n_stations": 1,
+    "selected_count": 0,
+    "mean_rmse": 0.4253755236478395,
+    "median_rmse": 0.4253755236478395,
+    "mean_mse": 0.18094433611867364,
+    "mean_mae": 0.19134668816167044,
+    "mean_skill": 0.30336377103592693,
+    "median_skill": 0.30336377103592693
+   },
+   "7": {
+    "n_stations": 1,
+    "selected_count": 0,
+    "mean_rmse": 0.4840648006413922,
+    "median_rmse": 0.4840648006413922,
+    "mean_mse": 0.23431873121999078,
+    "mean_mae": 0.2281685566881495,
+    "mean_skill": 0.33130275824701483,
+    "median_skill": 0.33130275824701483
+   },
+   "10": {
+    "n_stations": 1,
+    "selected_count": 0,
+    "mean_rmse": 0.4897214080190744,
+    "median_rmse": 0.4897214080190744,
+    "mean_mse": 0.23982705747218475,
+    "mean_mae": 0.24248301455328256,
+    "mean_skill": 0.4644692924078111,
+    "median_skill": 0.4644692924078111
+   },
+   "14": {
+    "n_stations": 1,
+    "selected_count": 0,
+    "mean_rmse": 0.5014896507906554,
+    "median_rmse": 0.5014896507906554,
+    "mean_mse": 0.2514918698501335,
+    "mean_mae": 0.268413218829816,
+    "mean_skill": 0.5367575519473844,
+    "median_skill": 0.5367575519473844
+   },
+   "30": {
+    "n_stations": 1,
+    "selected_count": 0,
+    "mean_rmse": 0.5063835959257789,
+    "median_rmse": 0.5063835959257789,
+    "mean_mse": 0.25642434622272253,
+    "mean_mae": 0.28658152301828604,
+    "mean_skill": 0.4544085762268524,
+    "median_skill": 0.4544085762268524
+   }
+  },
+  "seasonal_anomaly_ar": {
+   "1": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.23783746368774825,
+    "median_rmse": 0.22808321697824932,
+    "mean_mse": 0.05879905719495918,
+    "mean_mae": 0.09731233384263208,
+    "mean_skill": 0.09730858436482104,
+    "median_skill": 0.09952312118616563
+   },
+   "3": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.4311363080165258,
+    "median_rmse": 0.33450799559032063,
+    "mean_mse": 0.22928182716227236,
+    "mean_mae": 0.20915926021083742,
+    "mean_skill": 0.19188348316254847,
+    "median_skill": 0.18503490106513776
+   },
+   "5": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.5465479732738919,
+    "median_rmse": 0.40864291644762796,
+    "mean_mse": 0.40032654935166845,
+    "mean_mae": 0.2840874681057969,
+    "mean_skill": 0.2631883919872232,
+    "median_skill": 0.2908425345351451
+   },
+   "7": {
+    "n_stations": 4,
+    "selected_count": 1,
+    "mean_rmse": 0.588380328095417,
+    "median_rmse": 0.43103274711836886,
+    "mean_mse": 0.47870953792591303,
+    "mean_mae": 0.3235151064140611,
+    "mean_skill": 0.30406794674598414,
+    "median_skill": 0.3391687144888531
+   },
+   "10": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.6119009722533894,
+    "median_rmse": 0.43665349775266493,
+    "mean_mse": 0.5302296623855568,
+    "mean_mae": 0.36354189435826456,
+    "mean_skill": 0.33952836432136035,
+    "median_skill": 0.3980236176697434
+   },
+   "14": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.6200144426005665,
+    "median_rmse": 0.44068464664513385,
+    "mean_mse": 0.5393097291470063,
+    "mean_mae": 0.4030203131606454,
+    "mean_skill": 0.3855013577339641,
+    "median_skill": 0.40426658510697405
+   },
+   "30": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.6617350176074039,
+    "median_rmse": 0.4465757507179402,
+    "mean_mse": 0.6412561263706473,
+    "mean_mae": 0.46287623515208365,
+    "mean_skill": 0.38122136204318235,
+    "median_skill": 0.39650480754132783
+   }
+  },
+  "persistence": {
+   "1": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.25344361291801093,
+    "median_rmse": 0.24035647982153086,
+    "mean_mse": 0.06813926659836067,
+    "mean_mae": 0.09188688524590162,
+    "mean_skill": 0.0,
+    "median_skill": 0.0
+   },
+   "3": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.4753275493260579,
+    "median_rmse": 0.379360494485253,
+    "mean_mse": 0.27255911642759567,
+    "mean_mae": 0.18784091530054647,
+    "mean_skill": 0.0,
+    "median_skill": 0.0
+   },
+   "5": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.6166146129622038,
+    "median_rmse": 0.4993260373483698,
+    "mean_mse": 0.4713418658333334,
+    "mean_mae": 0.2617084699453553,
+    "mean_skill": 0.0,
+    "median_skill": 0.0
+   },
+   "7": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.6791180863211878,
+    "median_rmse": 0.5592184492367418,
+    "mean_mse": 0.5779379103073772,
+    "mean_mae": 0.3105308060109291,
+    "mean_skill": 0.0,
+    "median_skill": 0.0
+   },
+   "10": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.723923511209786,
+    "median_rmse": 0.586890657248549,
+    "mean_mse": 0.6706300215300548,
+    "mean_mae": 0.3615765027322405,
+    "mean_skill": 0.0,
+    "median_skill": 0.0
+   },
+   "14": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.7680314131868197,
+    "median_rmse": 0.6168109790591676,
+    "mean_mse": 0.7592493287090166,
+    "mean_mae": 0.4217482923497268,
+    "mean_skill": 0.0,
+    "median_skill": 0.0
+   },
+   "30": {
+    "n_stations": 4,
+    "selected_count": 0,
+    "mean_rmse": 0.8144462908088093,
+    "median_rmse": 0.5842904764096055,
+    "mean_mse": 0.8987834766666668,
+    "mean_mae": 0.5081631147540985,
+    "mean_skill": 0.0,
+    "median_skill": 0.0
    }
   },
   "neural_gru": {
@@ -1194,306 +1725,19 @@
     "mean_skill": -2.6760163592463715,
     "median_skill": 0.29796229199701696
    }
-  },
-  "ridge_ar": {
-   "1": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.2673022092957037,
-    "median_rmse": 0.23499750564962904,
-    "mean_mse": 0.07420410053581812,
-    "mean_mae": 0.11701282288425298,
-    "mean_skill": 0.07622614431032611,
-    "median_skill": 0.07052099132364886
-   },
-   "3": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.4709189529591617,
-    "median_rmse": 0.3326373425036344,
-    "mean_mse": 0.2796131342335843,
-    "mean_mae": 0.2328057699282747,
-    "mean_skill": 0.17157467072896718,
-    "median_skill": 0.17258177791713147
-   },
-   "5": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.5812025932801922,
-    "median_rmse": 0.3802980207990073,
-    "mean_mse": 0.4579297129218371,
-    "mean_mae": 0.30201276874612665,
-    "mean_skill": 0.24961515869634246,
-    "median_skill": 0.25291708802878976
-   },
-   "7": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.6208816651990882,
-    "median_rmse": 0.38108575246160764,
-    "mean_mse": 0.5450116595465208,
-    "mean_mae": 0.35113134879046143,
-    "mean_skill": 0.2819865811208787,
-    "median_skill": 0.2661600754787188
-   },
-   "10": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.6520692119575512,
-    "median_rmse": 0.36945676656783993,
-    "mean_mse": 0.6242311448447307,
-    "mean_mae": 0.40390593393744373,
-    "mean_skill": 0.28884568650775316,
-    "median_skill": 0.2914263538888333
-   },
-   "14": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.6811454478110761,
-    "median_rmse": 0.36553174445361547,
-    "mean_mse": 0.6921658809972372,
-    "mean_mae": 0.4610746289614576,
-    "mean_skill": 0.3016495856723234,
-    "median_skill": 0.32468374463865435
-   },
-   "30": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.752882494001082,
-    "median_rmse": 0.38064084390927333,
-    "mean_mse": 0.8823280928613437,
-    "mean_mae": 0.5738344839562971,
-    "mean_skill": 0.3151196635435601,
-    "median_skill": 0.3789880689130203
-   }
-  },
-  "ridge_arx": {
-   "1": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.26211556587190843,
-    "median_rmse": 0.23450879344794218,
-    "mean_mse": 0.07077258862520228,
-    "mean_mae": 0.11705485465403818,
-    "mean_skill": 0.10442483285843011,
-    "median_skill": 0.09348518844119424
-   },
-   "3": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.46245708579512823,
-    "median_rmse": 0.3293505855701054,
-    "mean_mse": 0.2667567657697127,
-    "mean_mae": 0.22423967676952952,
-    "mean_skill": 0.19148935778517828,
-    "median_skill": 0.16594369335022885
-   },
-   "5": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.575165988506623,
-    "median_rmse": 0.3798370022770563,
-    "mean_mse": 0.44451504338181325,
-    "mean_mae": 0.29203463688396714,
-    "mean_skill": 0.2580429944839849,
-    "median_skill": 0.24457161726017396
-   },
-   "7": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.6128062619263989,
-    "median_rmse": 0.38007237394643845,
-    "mean_mse": 0.5278621436731903,
-    "mean_mae": 0.3386956345571448,
-    "mean_skill": 0.2969821241315298,
-    "median_skill": 0.2767661539653423
-   },
-   "10": {
-    "n_stations": 3,
-    "selected_count": 1,
-    "mean_rmse": 0.6446981710550385,
-    "median_rmse": 0.36922147993152393,
-    "mean_mse": 0.6061571757332754,
-    "mean_mae": 0.3924245159667869,
-    "mean_skill": 0.2999929328607193,
-    "median_skill": 0.29522264086981964
-   },
-   "14": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.6804510360395541,
-    "median_rmse": 0.3689259357538739,
-    "mean_mse": 0.6883558552190183,
-    "mean_mae": 0.4541719343830785,
-    "mean_skill": 0.30106864550466833,
-    "median_skill": 0.32652717394199426
-   },
-   "30": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.751792456063157,
-    "median_rmse": 0.38355945570231886,
-    "mean_mse": 0.8809878953466891,
-    "mean_mae": 0.56514762480507,
-    "mean_skill": 0.31802752540358753,
-    "median_skill": 0.3694281830865703
-   }
-  },
-  "seasonal_anomaly_ar": {
-   "1": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.2563520897874316,
-    "median_rmse": 0.2313482339314675,
-    "mean_mse": 0.06732175916865672,
-    "mean_mae": 0.10941231494220989,
-    "mean_skill": 0.137626147657497,
-    "median_skill": 0.09988167112360036
-   },
-   "3": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.4620037378103991,
-    "median_rmse": 0.33048197254573525,
-    "mean_mse": 0.26750734229199685,
-    "mean_mae": 0.23216705536924223,
-    "mean_skill": 0.19841100190403615,
-    "median_skill": 0.1977688751921901
-   },
-   "5": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.5819664030869476,
-    "median_rmse": 0.3769931490605308,
-    "mean_mse": 0.46914951665609617,
-    "mean_mae": 0.31367553494654016,
-    "mean_skill": 0.266368694556051,
-    "median_skill": 0.32803758478955025
-   },
-   "7": {
-    "n_stations": 3,
-    "selected_count": 1,
-    "mean_rmse": 0.6248378505356039,
-    "median_rmse": 0.38305773346188193,
-    "mean_mse": 0.5617965722737036,
-    "mean_mae": 0.35732687259423074,
-    "mean_skill": 0.29035673644548665,
-    "median_skill": 0.3331358513302296
-   },
-   "10": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.6491851376890749,
-    "median_rmse": 0.37325851955899714,
-    "mean_mse": 0.6236233904153257,
-    "mean_mae": 0.4015895982460762,
-    "mean_skill": 0.3054894883184605,
-    "median_skill": 0.354402243009427
-   },
-   "14": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.6580829515852561,
-    "median_rmse": 0.3755603776437704,
-    "mean_mse": 0.6337987524801798,
-    "mean_mae": 0.4466108375789259,
-    "mean_skill": 0.33775397880206093,
-    "median_skill": 0.379988442382202
-   },
-   "30": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.7188573533374626,
-    "median_rmse": 0.402783491018652,
-    "mean_mse": 0.7748545732806794,
-    "mean_mae": 0.5286498953729376,
-    "mean_skill": 0.3455037898493152,
-    "median_skill": 0.3046355364578719
-   }
-  },
-  "persistence": {
-   "1": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.27786615737424086,
-    "median_rmse": 0.24374934619500374,
-    "mean_mse": 0.08003122759562843,
-    "mean_mae": 0.10775664845173039,
-    "mean_skill": 0.0,
-    "median_skill": 0.0
-   },
-   "3": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.5097349011153421,
-    "median_rmse": 0.38661549501230086,
-    "mean_mse": 0.31725798902550095,
-    "mean_mae": 0.21437550091074686,
-    "mean_skill": 0.0,
-    "median_skill": 0.0
-   },
-   "5": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.6522704853585718,
-    "median_rmse": 0.4890050789236393,
-    "mean_mse": 0.541875801010929,
-    "mean_mae": 0.2924294171220402,
-    "mean_skill": 0.0,
-    "median_skill": 0.0
-   },
-   "7": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.7081724282511758,
-    "median_rmse": 0.5264818379422599,
-    "mean_mse": 0.6537802825136614,
-    "mean_mae": 0.3429622950819673,
-    "mean_skill": 0.0,
-    "median_skill": 0.0
-   },
-   "10": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.7421641844590735,
-    "median_rmse": 0.504579823035174,
-    "mean_mse": 0.7448964833151185,
-    "mean_mae": 0.39533588342440823,
-    "mean_skill": 0.0,
-    "median_skill": 0.0
-   },
-   "14": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.7784372561772718,
-    "median_rmse": 0.4968080739028723,
-    "mean_mse": 0.8313675382877963,
-    "mean_mae": 0.4541497267759564,
-    "mean_skill": 0.0,
-    "median_skill": 0.0
-   },
-   "30": {
-    "n_stations": 3,
-    "selected_count": 0,
-    "mean_rmse": 0.8574081820762866,
-    "median_rmse": 0.48302033581283416,
-    "mean_mse": 1.0417135156921677,
-    "mean_mae": 0.5748609289617487,
-    "mean_skill": 0.0,
-    "median_skill": 0.0
-   }
   }
  },
- "cells_total": 21,
- "cells_beating_persistence": 21,
- "cells_weather_helps": 5,
- "cells_with_weather_candidate": 21,
+ "cells_total": 28,
+ "cells_beating_persistence": 28,
+ "cells_weather_helps": 6,
+ "cells_with_weather_candidate": 28,
  "note_ko": "test_* 는 학습·선택에 쓰지 않은 시험 연도 오차. skill_vs_persistence = 1 − MSE/MSE_persistence (양수면 직전값 유지보다 낫다). 모델은 지점×예측일수마다 검증 연도별 폴드에서 persistence 대비 MSE 비율 평균이 최소인 후보로 골랐다.",
  "trained_now": [
-  "대청댐",
-  "대청댐방수로",
-  "대청조정지댐"
+  "금강1교"
  ],
  "failures": {},
- "allowed_forecasters": null
+ "allowed_forecasters": null,
+ "custom_split": false,
+ "split_source": "region",
+ "stations_with_other_split": []
 }

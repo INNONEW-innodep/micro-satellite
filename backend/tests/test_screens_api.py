@@ -613,8 +613,12 @@ def test_scenarios_of_builtin_daecheong_region(tmp_path: Path) -> None:
     client = TestClient(create_app(settings))
     install_screens_api(client.app)
     sc = client.get("/api/v1/regions/geum_daecheong/scenarios", params={"as_of": "2026-09-20", "horizon": 30}).json()
-    assert sc["gauge"]["period"] == ["2019-01-01", "2024-12-31"] and sc["gauge"]["n_stations"] == 3
-    assert sc["gauge"]["period_scope"] == "forecast_stations" and all(s["forecast_station"] for s in sc["gauge"]["stations"])
+    # 금강1교(수위계만, 2015년부터)가 더해져도 지역의 기간·전망 창은 위성과 연결된 댐 세 지점(2019년부터)의 것이다
+    assert sc["gauge"]["period"] == ["2019-01-01", "2024-12-31"] and sc["gauge"]["n_stations"] == 4
+    assert sc["gauge"]["period_scope"] == "forecast_stations" and sc["gauge"]["n_days"] == 2192
+    assert [(s["id"], s["forecast_station"], s["period"][0]) for s in sc["gauge"]["stations"]] == [
+        ("대청댐", True, "2019-01-01"), ("대청조정지댐", True, "2019-01-01"), ("대청댐방수로", True, "2019-01-01"), ("금강1교", False, "2015-01-01"),
+    ]
     assert all(s["model_trained"] for s in sc["gauge"]["stations"])
     han = client.get("/api/v1/regions/han_river/scenarios").json()["gauge"]  # 위성 연결 지점이 없는 지역은 모든 지점으로 잡는다
     assert han["period_scope"] == "all_stations" and not any(s["forecast_station"] for s in han["stations"]) and han["period"] == ["2015-01-01", "2024-12-31"]
