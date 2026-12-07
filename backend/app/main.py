@@ -267,8 +267,23 @@ def create_app(
         request: Request,
         offset: Annotated[int, Query(ge=0)] = 0,
         limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        region_id: Annotated[
+            str | None,
+            Query(description="이 지역의 예측만 — `input.source_metadata.region_id` 가 같은 것(장면 파이프라인 예측에 붙는다)"),
+        ] = None,
+        site_id: Annotated[
+            str | None,
+            Query(description="이 사이트의 예측만 — `input.source_metadata.site_id` 가 같은 것(예: daecheong, busan)"),
+        ] = None,
     ) -> PredictionList:
         items = request.app.state.store.list()
+        # 목록은 모든 지역의 예측이 최신순으로 섞여 있다. 한 지역·사이트 것만 볼 때 최근 N개 창에서 밀려나지 않게 여기서 거른다.
+        for key, wanted in (("region_id", region_id), ("site_id", site_id)):
+            if wanted:
+                items = [
+                    item for item in items
+                    if str(((item.input.source_metadata if item.input else None) or {}).get(key) or "") == wanted
+                ]
         return PredictionList(items=items[offset : offset + limit], total=len(items))
 
     @app.get(

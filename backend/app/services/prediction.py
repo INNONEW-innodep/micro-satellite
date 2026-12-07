@@ -23,7 +23,7 @@ from ..schemas import (
     WaterLevelConfig,
     WeatherRow,
 )
-from .artifacts import write_mask_artifacts
+from .artifacts import write_map_preview, write_mask_artifacts
 from .evaluation import evaluate_water_levels
 from .inputs import LoadedFrames
 from .store import FileResultStore
@@ -242,6 +242,16 @@ class PredictionService:
                     _artifact(tif_path, "raster", "image/tiff", urls[".tif"], horizon),
                 ]
             )
+            # 지도에 얹을 범위를 받은 예측(장면 파이프라인)은 북향 경위도 격자 미리보기를 하나 더 쓰고,
+            # preview_png_url 이 그것을 가리킨다 — input.source_metadata.bounds_wgs84 와 네 변이 맞는 그림이다.
+            # 프레임 격자 그대로의 PNG(mask_NNN.png)는 artifacts 에 남는다.
+            preview_url = urls[".png"]
+            map_path = write_map_preview(
+                output_directory, mask, horizon, loaded.geo_reference, loaded.map_bounds_wgs84
+            )
+            if map_path is not None:
+                preview_url = f"{base_url}/files/{map_path.name}"
+                artifacts.append(_artifact(map_path, "preview", "image/png", preview_url, horizon))
             area_pixels = int(mask.sum())
             area_m2 = float(area_pixels * pixel_area_m2)
             change_pct = _percentage_change(baseline_pixels, area_pixels)
@@ -274,7 +284,7 @@ class PredictionService:
                     ),
                     risk=_risk(change_pct, caution_pct, risk_pct),
                     mask_npy_url=urls[".npy"],
-                    preview_png_url=urls[".png"],
+                    preview_png_url=preview_url,
                     mask_tif_url=urls[".tif"],
                 )
             )

@@ -556,13 +556,39 @@ async def satellite_detection(region_id: str, request: Request) -> dict[str, Any
 async def satellite_levels(
     region_id: str,
     request: Request,
-    station_id: Annotated[str | None, Query(description="수위계 지점 id — satellite_location_links 로 위성 산출 위치를 찾는다")] = None,
+    station_id: Annotated[str | None, Query(description="수위계 지점 id — satellite_location_links 로 위성 산출 위치를 찾는다(없으면 위치 표의 gauge_station 이 그 지점인 위치, 예: 금강1교 → geumgang1gyo)")] = None,
     start: Annotated[str | None, Query(description=_PERIOD_DOC)] = None,
     end: Annotated[str | None, Query(description=_PERIOD_DOC)] = None,
 ) -> dict[str, Any]:
     _region_or_404(request, region_id)
     lo, hi = _period_or_422(start, end)
     return _service(request).satellite_levels(region_id, station_id, start=lo, end=hi)
+
+
+@router.post(
+    "/regions/{region_id}/satellite/levels/area-fill",
+    summary="Fill missing water-area records of area-only satellite locations from scene masks",
+    description=(
+        "**면적 전용 위치**(`satellite_locations` 에서 `area_only: true` — 수위계만 있는 지점 둘레의 고정 구간, 예: 대청댐 유역 "
+        "`geumgang1gyo` = 금강1교)의 빠진 기록을 장면 마스크에서 세어 `satellite/levels.json` 에 채운다.\n\n"
+        "새 장면은 장면 파이프라인의 '수위 산출' 단계가 그때그때 기록한다. 이 호출은 면적 전용 위치가 생기기 **전에** 들어온 "
+        "장면(운영 중 올린 영상)을 뒤늦게 채우는 길이다. 장면 × 위치 조합 가운데 기록이 없는 것만 마스크를 읽으므로 "
+        "여러 번 불러도 결과가 같다.\n\n"
+        "- 기록 형태: `water_level_m: null`, `corrected_water_level_m: null`, `water_area_km2`(구간 안 수체 면적), "
+        "`area_only: true`, `aoi_coverage`(구간의 유효 화소 비율). 수위는 만들지 않는다.\n"
+        "- 마스크가 구간을 95 % 이상 덮지 않는 장면, 마스크 파일이 없는 장면은 `skipped[]` 에 사유와 함께 남고 기록하지 않는다.\n"
+        "- `force=true` 면 이미 있는 면적 전용 기록도 다시 센다. 수위 기록(③ calc_wlwa 산출)은 건드리지 않는다.\n"
+        "- 응답: `{region_id, locations[], scenes, added, already, skipped[{scene_id, loc_id, reason}], records[], note_ko}`.\n"
+        "- 404: 지역 없음."
+    ),
+)
+def satellite_levels_area_fill(
+    region_id: str,
+    request: Request,
+    force: Annotated[bool, Query(description="이미 있는 면적 전용 기록도 다시 센다")] = False,
+) -> dict[str, Any]:
+    _region_or_404(request, region_id)
+    return _service(request).fill_area_only_levels(region_id, force=force)
 
 
 @router.get(

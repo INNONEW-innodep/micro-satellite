@@ -31,9 +31,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..gauge.location_area import area_only_locations, area_only_record
 from ..segmentation.base import SceneRequest
 from ..segmentation.wbms_plugin import WbmsDockerSegmenter
-from ..services.inputs import UploadedBytes, load_mask_sequence
+from ..services.inputs import GeoReference, LoadedFrames, UploadedBytes, load_mask_sequence
 from ..wbms.liaison import (
     LIAISON_KEYS,
     PRODUCT_TYPE_WATER_MASK,
@@ -343,6 +344,7 @@ def predict_area_series(
         model_id = fallback_model_id
         service.registry.get(model_id)  # 대체 모델도 없으면 KeyError 그대로
     loaded = load_mask_sequence(uploads, PREDICT_THRESHOLD)
+    geo_metadata = attach_frame_georeference(loaded, region, scenes)
     result = service.run(
         loaded=loaded,
         model_id=model_id,
@@ -355,6 +357,7 @@ def predict_area_series(
             "pipeline_id": pipeline_id, "scene_ids": [s["scene_id"] for s in scenes], "excluded_scene_ids": excluded,
             "source": f"regions/{region_id}/satellite/masks/{sensor} (센서별 공통 격자 이진 마스크)",
             "frame_pixel_area_m2": pixel_area,
+            **geo_metadata,
         },
         weather=[],
         historical_water_levels_m=[],
@@ -393,6 +396,55 @@ def predict_area_series(
         "warnings": list(result.warnings), "notes": notes, "result_url": f"{prefix}/predictions/{result.id}",
         "created_at": utc_now_iso(),
     }
+
+
+def attach_frame_georeference(loaded: LoadedFrames, region: Any, scenes: list[dict[str, Any]]) -> dict[str, Any]:
+    """센서별 공통 격자의 좌표를 예측 입력에 붙이고, 결과에 남길 좌표 메타데이터를 돌려준다(2026-12-07).
+
+    프레임 PNG 에는 좌표가 없지만 장면 기록(`frame.bounds_epsg32652`)이 그 격자의 범위를 안다. 그것으로
+    ``loaded.geo_reference`` 를 채우면 예측 결과가 ``input.georeferenced: true`` 가 되고 `mask_NNN.tif` 가 좌표를 가진
+    GeoTIFF 가 된다. 경위도 범위(``bounds_wgs84``)까지 구해지면 지도용 미리보기(`mask_NNN_map.png`)도 나간다.
+    메타데이터: ``crs``·``bounds_epsg32652``·``bounds_wgs84``([서,남,동,북] — 프레임 네 모서리를 감싸는 경위도 상자)·
+    ``footprint_lonlat``(프레임 네 모서리, 왼쪽 위부터 시계 방향)·``site_id``(다른 시스템이 이 지역을 부르는 이름,
+    `region.json` `liaison.site_ids.smss`). 장면마다 범위가 다르거나 범위 기록이 없으면 좌표를 붙이지 않는다({} 또는 site_id 만).
+    """
+
+    metadata: dict[str, Any] = {}
+    site_id = (region.site_aliases() if hasattr(region, "site_aliases") else {}).get("smss")
+    if site_id:
+        metadata["site_id"] = site_id
+    bounds_set = {
+        tuple(float(v) for v in ((s.get("frame") or {}).get("bounds_epsg32652") or ()))
+        for s in scenes
+    }
+    if len(bounds_set) != 1:
+        return metadata
+    bounds = next(iter(bounds_set))
+    if len(bounds) != 4 or not (bounds[2] > bounds[0] and bounds[3] > bounds[1]):
+        return metadata
+    minx, miny, maxx, maxy = bounds
+    height, width = int(loaded.frames.shape[-2]), int(loaded.frames.shape[-1])
+    crs = "EPSG:32652"
+    loaded.geo_reference = GeoReference(
+        crs=crs,
+        transform=((maxx - minx) / width, 0.0, minx, 0.0, -(maxy - miny) / height, maxy),
+        width=width, height=height,
+    )
+    metadata.update({"crs": crs, "bounds_epsg32652": [minx, miny, maxx, maxy]})
+    try:
+        from rasterio.warp import transform as warp_transform  # noqa: PLC0415 - 선택 의존
+
+        lons, lats = warp_transform(crs, "EPSG:4326", [minx, maxx, maxx, minx], [maxy, maxy, miny, miny])
+    except Exception:  # noqa: BLE001 - 경위도 변환이 안 되면 투영좌표 메타까지만
+        return metadata
+    west, south, east, north = min(lons), min(lats), max(lons), max(lats)
+    loaded.map_bounds_wgs84 = (float(west), float(south), float(east), float(north))
+    metadata.update({
+        "bounds_wgs84": [round(float(west), 6), round(float(south), 6), round(float(east), 6), round(float(north), 6)],
+        "footprint_lonlat": [[round(float(lon), 6), round(float(lat), 6)] for lon, lat in zip(lons, lats)],
+        "preview_grid": "preview_png_url 은 bounds_wgs84 에 맞춘 북향 경위도(EPSG:4326) 격자 PNG(mask_NNN_map.png). 프레임 격자 그대로는 mask_NNN.png·mask_NNN.tif",
+    })
+    return metadata
 
 
 def prediction_history_entry(summary: dict[str, Any]) -> dict[str, Any]:
@@ -786,6 +838,81 @@ class ScenePipelineRunner:
         mask = internal.get("mask_tif")
         if not mask:
             raise StepSkipped("마스크가 없어 수위를 산출할 수 없음")
+        # 면적 전용 위치(수위계만 있는 지점 둘레 구간, region.json area_only)는 ③ 과 무관하게 마스크만으로 센다 —
+        # ③ 이 건너뛰거나 실패해도 그 지점의 수체 면적 기록은 남는다(2026-12-07).
+        area_records, area_notes = self._area_only_records(record, Path(mask))
+        area_text = self._area_only_detail(area_records, area_notes)
+        try:
+            records = self._wlwa_records(record, Path(mask))
+        except StepSkipped as exc:
+            if not area_records:
+                raise
+            self._store_levels(record, area_records)
+            return f"{area_text} · 위성 수위 건너뜀: {exc}"
+        except Exception:
+            if area_records:
+                self._store_levels(record, area_records)
+            raise
+        self._store_levels(record, records + area_records)
+        parts = [
+            f"{r['loc_id']} {float(r['water_level_m']):.3f} m" for r in records if r.get("water_level_m") is not None
+        ]
+        detail = f"{len(records)}지점 — " + ", ".join(parts) if parts else f"{len(records)}지점(수위 없음)"
+        return f"{detail} · {area_text}" if area_text else detail
+
+    def _store_levels(self, record: dict[str, Any], records: list[dict[str, Any]]) -> None:
+        """이 장면의 위성 기록을 지역 levels.json 에 병합하고 파이프라인 기록에 남긴다."""
+
+        self._merge_levels(record, records)
+        iso = iso_date(str(record["internal"]["date_digits"]))
+        prefix = self.services.api_prefix
+        with self.lock:
+            record["internal"]["levels"] = records
+            record["outputs"]["levels_url"] = (
+                f"{prefix}/regions/{record['region_id']}/satellite/levels?start={iso}&end={iso}"
+            )
+            self.save(record)
+
+    def _area_only_records(self, record: dict[str, Any], mask: Path) -> tuple[list[dict[str, Any]], list[str]]:
+        """면적 전용 위치마다 이 장면 마스크에서 구간 안 수체 면적을 센다. (기록, 만들지 못한 사유)."""
+
+        try:
+            region = self.services.regions.get(record["region_id"])
+        except Exception:  # noqa: BLE001 - 지역을 못 읽으면 면적 전용 기록만 없다(③ 은 그대로 돈다)
+            return [], []
+        targets = area_only_locations(region.satellite_locations())
+        if not targets:
+            return [], []
+        try:
+            source = str(mask.relative_to(Path(self.services.wbms_settings.fusion_work_dir).parent))
+        except ValueError:
+            source = mask.name
+        iso = iso_date(str(record["internal"]["date_digits"]))
+        records: list[dict[str, Any]] = []
+        notes: list[str] = []
+        for loc_id, location in targets.items():
+            item, reason = area_only_record(
+                loc_id, location, date=iso, satellite=str(record["sensor"]), mask_path=mask, source=source,
+                extra={"sensor_catalog_key": record.get("sensor_key"), "pipeline_id": record["pipeline_id"]},
+            )
+            if item is None:
+                notes.append(f"{loc_id}: {reason}")
+            else:
+                records.append(item)
+        return records, notes
+
+    @staticmethod
+    def _area_only_detail(records: list[dict[str, Any]], notes: list[str]) -> str:
+        parts = [f"{r['loc_id']} {float(r['water_area_km2']):.4f} km²" for r in records]
+        text = f"면적 전용 {len(records)}지점 — " + ", ".join(parts) if parts else ""
+        if notes:
+            text = (text + " · " if text else "") + "면적 전용 건너뜀(" + "; ".join(notes) + ")"
+        return text
+
+    def _wlwa_records(self, record: dict[str, Any], mask: Path) -> list[dict[str, Any]]:
+        """③ calc_wlwa 를 테스트베드의 AOI 지점마다 돌려 이 장면의 위성 수위 기록을 만든다. 돌릴 수 없으면 StepSkipped."""
+
+        internal = record["internal"]
         wbms = self.services.wbms
         wbms_settings = self.services.wbms_settings
         testbed = str(internal.get("testbed") or "")
@@ -808,7 +935,7 @@ class ScenePipelineRunner:
         stations = [str(s) for s in (wbms.catalog.testbed(testbed).get("stations") or [])]
         if not stations:
             raise StepSkipped(f"테스트베드 '{testbed}' 에 AOI 지점 목록이 없음")
-        wb_input = self._stage_wb_input(record, Path(mask))
+        wb_input = self._stage_wb_input(record, mask)
         tb_code = str(wbms.catalog.testbed(testbed).get("code") or testbed.capitalize())
         sensor_key = str(record["sensor_key"])
         # 컨테이너 --sensor 와 산출물 표기: 빌린 모델로 도는 센서(umbra)는 iceye/ICEYE 로 돈다(카탈로그 module_sensor).
@@ -858,19 +985,7 @@ class ScenePipelineRunner:
             raise StepSkipped("; ".join(notes) or "③ calc_wlwa 산출 없음")
         for failure in failures:
             self._warn(record, f"③ calc_wlwa 실패: {failure}")
-        self._merge_levels(record, records)
-        iso = iso_date(date_digits)
-        prefix = self.services.api_prefix
-        with self.lock:
-            internal["levels"] = records
-            record["outputs"]["levels_url"] = (
-                f"{prefix}/regions/{record['region_id']}/satellite/levels?start={iso}&end={iso}"
-            )
-            self.save(record)
-        parts = [
-            f"{r['loc_id']} {float(r['water_level_m']):.3f} m" for r in records if r.get("water_level_m") is not None
-        ]
-        return f"{len(records)}지점 — " + ", ".join(parts) if parts else f"{len(records)}지점(수위 없음)"
+        return records
 
     def _stage_wb_input(self, record: dict[str, Any], mask: Path) -> Path:
         """③ 입력 디렉터리를 장면 하나짜리로 꾸민다 — calc_wlwa 는 ``WB_*_qc.json``(COMPLETE)·``.tif``·``_meta.json`` 을 본다.

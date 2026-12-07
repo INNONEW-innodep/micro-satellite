@@ -165,6 +165,49 @@
         "snap_distance_m": null,
         "note_ko": "대청댐방수로 — AOI v4 지점근접 타일(지점거리 269 m, LOO 0.24 m). 관측변동 0.76 m 로 신호 미약(참고용)",
         "source": "aoi_dcd.geojson"
+      },
+      "geumgang1gyo": {
+        "name_ko": "금강1교 부근 본류 하도 600 m 구간(면적 전용)",
+        "gauge_station": "금강1교",
+        "obscd": "3008695",
+        "river": "금강",
+        "crs": "EPSG:32652",
+        "bbox_epsg32652": [
+          357816.0,
+          4035252.0,
+          358416.0,
+          4035852.0
+        ],
+        "bbox_lonlat": [
+          [
+            127.413261,
+            36.457393
+          ],
+          [
+            127.419955,
+            36.457481
+          ],
+          [
+            127.420065,
+            36.452074
+          ],
+          [
+            127.413372,
+            36.451985
+          ]
+        ],
+        "center_lonlat": [
+          127.416663,
+          36.454733
+        ],
+        "anchor_lonlat": [
+          127.416667,
+          36.454722
+        ],
+        "snap_distance_m": null,
+        "area_only": true,
+        "note_ko": "금강1교 수위관측소(WAMIS 3008695) 둘레 600 m 구간의 수체 면적만 센다. 위성 수위 산출 없음(AOI·DEM 미구성). 얕은 여울 구간이라 장면마다 탐지 차이가 커서 면적 변화가 수위 변화를 뜻하지 않는다(내장 9장면: 같은 날 수위계 변동 0.07 m, 면적 0.036~0.072 km²).",
+        "source": "scripts/add_area_only_location.py"
       }
     },
     "level_area": {
@@ -182,6 +225,12 @@
       "대청조정지댐": "jojeongji",
       "대청댐방수로": "bangsuro"
     }
+  },
+  "liaison": {
+    "site_ids": {
+      "smss": "daecheong"
+    },
+    "note_ko": "다른 시스템이 이 지역을 부르는 이름. smss = 3세부 통합 화면의 사이트 id. 장면 파이프라인 예측 결과의 input.source_metadata.site_id 로 나간다."
   },
   "forecast": {
     "artifacts_dir": "models/gauge",

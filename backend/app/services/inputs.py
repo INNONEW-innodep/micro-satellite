@@ -38,6 +38,9 @@ class LoadedFrames:
     frame_sources: list[str]
     geo_reference: GeoReference | None = None
     warnings: list[str] = field(default_factory=list)
+    # 지도에 바로 얹을 미리보기의 범위 [서, 남, 동, 북] (WGS84). 주면 예측 마스크마다 북향 경위도 격자 PNG 를 하나 더 쓴다
+    # (장면 파이프라인 예측 — 프레임 격자가 투영좌표라 경위도 사각형에 그대로 얹으면 모서리가 어긋난다).
+    map_bounds_wgs84: tuple[float, float, float, float] | None = None
 
 
 def load_mask_sequence(

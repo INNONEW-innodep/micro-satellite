@@ -13,8 +13,9 @@ from typing import Any
 import numpy as np
 
 from .datum import level_reference
+from .location_area import area_only_locations, area_only_record, resolve_mask_path
 from .forecasters import DailySeries, ForecasterRegistry
-from .regions import GaugeSeriesSet, RegionRecord, RegionRegistry, StationNotFoundError
+from .regions import GaugeSeriesSet, RegionRecord, RegionRegistry, StationNotFoundError, level_record_key
 from .training import Split, load_artifacts, origins_for_targets, series_range, validate_split
 import json  # noqa: E402
 
@@ -954,37 +955,118 @@ class GaugeForecastService:
         record = self.regions.get(region_id)
         records = record.satellite_levels()
         links = record.satellite_links()
+        locations = record.satellite_locations()
         period = _period_echo(start, end)
         loc = links.get(station_id) if station_id else None
         if station_id and not loc:
+            # 수위 산출로 연결되지 않은 지점도 위치 표에 그 지점 이름으로 적힌 위치(면적 전용 위치 등)가 있으면 그 기록을 준다
+            loc = next((k for k, v in locations.items() if str(v.get("gauge_station") or "") == station_id), None)
+        if station_id and not loc:
             return {"region_id": region_id, "station_id": station_id, "loc_id": None, "location": None, "records": [], "n": 0,
                     "period": period, "note_ko": "이 지점에는 연결된 위성 수위 산출 위치가 없습니다"}
-        location = record.satellite_locations().get(str(loc)) if loc else None
+        location = locations.get(str(loc)) if loc else None
         if loc:
             records = [r for r in records if str(r.get("loc_id")) == str(loc)]
         if start or end:
             records = [r for r in records if _in_period(r.get("date"), period["start"], period["end"])]
-        # 같은 날 수위계 값이 있으면 붙여 준다 — 대조표가 화면·API 양쪽에서 같아야 한다
-        gauge_by_date: dict[str, float] = {}
-        if station_id and record.gauge_available:
+        # 같은 날 수위계 값이 있으면 붙여 준다 — 대조표가 화면·API 양쪽에서 같아야 한다.
+        # 지점을 고르지 않은 조회도 기록마다 그 위치의 수위계(연결 지점, 없으면 위치 표의 gauge_station) 값을 붙인다(2026-12-07).
+        station_by_loc = {str(v): str(k) for k, v in links.items()}
+        for key, value in locations.items():
+            if value.get("gauge_station"):
+                station_by_loc.setdefault(str(key), str(value["gauge_station"]))
+        gauge_by_station: dict[str, dict[str, float]] = {}
+        if record.gauge_available and records:
             series_set = self.regions.load_series(region_id)
-            if station_id in series_set.raw_rows:
-                gauge_by_date = {str(r["date"]): float(r["water_level_m"]) for r in series_set.raw_rows[station_id]}
+            wanted = {station_id} if station_id else {station_by_loc.get(str(r.get("loc_id"))) for r in records}
+            for name in wanted:
+                if name and name in series_set.raw_rows:
+                    gauge_by_station[name] = {str(r["date"]): float(r["water_level_m"]) for r in series_set.raw_rows[name]}
         out = []
         for r in sorted(records, key=lambda x: (str(x.get("date")), str(x.get("loc_id")))):
             item = dict(r)
-            gauge = gauge_by_date.get(str(r.get("date")))
+            gauge_station = station_id or station_by_loc.get(str(r.get("loc_id")))
+            gauge = gauge_by_station.get(str(gauge_station), {}).get(str(r.get("date")))
+            item["gauge_station"] = gauge_station
             item["gauge_level_m"] = gauge
             corrected = r.get("corrected_water_level_m")
             item["corrected_minus_gauge_m"] = (corrected - gauge) if isinstance(corrected, (int, float)) and gauge is not None else None
             out.append(item)
-        errors = [abs(x["corrected_minus_gauge_m"]) for x in out if x["corrected_minus_gauge_m"] is not None]
+        # 대조 요약은 지점을 고른 조회에서만 — 여러 지점을 한데 섞은 오차는 의미가 없다
+        errors = [abs(x["corrected_minus_gauge_m"]) for x in out if x["corrected_minus_gauge_m"] is not None] if station_id else []
         summary = None
         if errors:
             summary = {"n": len(errors), "rmse_m": float(np.sqrt(np.mean(np.square(errors)))), "mae_m": float(np.mean(errors))}
         return {"region_id": region_id, "station_id": station_id, "loc_id": loc, "location": location, "records": out, "n": len(out),
                 "period": period, "comparison": summary,
                 "note_ko": "위성 수위는 관측일 산출이며 예측이 아니다. corrected_* 는 지역별 보정(부산: 융합 LSTM 당일 보정, 대청: 수위대 상수)."}
+
+    def fill_area_only_levels(self, region_id: str, *, force: bool = False) -> dict[str, Any]:
+        """면적 전용 위치의 빠진 기록을 장면 마스크에서 세어 채운다(2026-12-07).
+
+        새 장면은 파이프라인 '수위 산출' 단계가 그때그때 남긴다. 이 함수는 면적 전용 위치가 생기기 전에 들어온 장면
+        (운영 중 올린 영상)을 뒤늦게 채우는 길이다 — 장면 목록 × 면적 전용 위치에서 기록이 없는 조합만 마스크를 읽는다.
+        `force` 면 이미 있는 **면적 전용** 기록도 다시 센다(수위 기록은 건드리지 않는다). 쓰는 곳은 지역 사용자 사본의
+        `satellite/levels.json` 이다.
+        """
+
+        record = self.regions.get(region_id)
+        targets = area_only_locations(record.satellite_locations())
+        scenes = (record.scenes() or {}).get("scenes") or []
+        result: dict[str, Any] = {"region_id": region_id, "locations": sorted(targets), "scenes": len(scenes),
+                                  "added": 0, "already": 0, "skipped": [], "records": []}
+        if not targets or not scenes:
+            result["note_ko"] = "면적 전용 위치가 없습니다" if not targets else "장면이 없습니다"
+            return result
+        existing = {level_record_key(r): r for r in record.satellite_levels()}
+        fresh: list[dict[str, Any]] = []
+        for scene in scenes:
+            scene_id = str(scene.get("scene_id") or "")
+            date_text = _iso_date(scene.get("date"))
+            sensor = str(scene.get("sensor") or "")
+            if not date_text or not sensor:
+                continue
+            for loc_id, location in targets.items():
+                old = existing.get((date_text, loc_id.lower(), sensor.lower()))
+                if old is not None and not (force and old.get("area_only")):
+                    result["already"] += 1
+                    continue
+                source_mask = scene.get("source_mask")
+                mask_path = resolve_mask_path(source_mask) if scene.get("detection_available", True) else None
+                if mask_path is None:
+                    result["skipped"].append({"scene_id": scene_id, "loc_id": loc_id, "reason": "탐지 마스크 파일이 없음"})
+                    continue
+                item, reason = area_only_record(
+                    loc_id, location, date=date_text, satellite=sensor, mask_path=mask_path,
+                    source=mask_path.name if Path(str(source_mask)).is_absolute() else str(source_mask),
+                    extra={"scene_id": scene_id},
+                )
+                if item is None:
+                    result["skipped"].append({"scene_id": scene_id, "loc_id": loc_id, "reason": reason})
+                else:
+                    fresh.append(item)
+        if fresh:
+            path = self.regions.satellite_write_dir(region_id) / "levels.json"
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+            except (OSError, ValueError):
+                payload = {}
+            if not isinstance(payload, dict) or not isinstance(payload.get("records"), list):
+                payload = {"schema": "watercast.satellite.levels/1", "region_id": region_id, "records": []}
+            replaced = {level_record_key(r) for r in fresh}
+            merged = [r for r in payload["records"] if isinstance(r, Mapping) and level_record_key(r) not in replaced] + fresh
+            merged.sort(key=lambda r: (_iso_date(r.get("date")), str(r.get("loc_id") or ""), str(r.get("satellite") or "")))
+            payload["records"] = merged
+            payload["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+            tmp.replace(path)
+        result["added"] = len(fresh)
+        result["records"] = fresh
+        result["note_ko"] = (
+            "면적 전용 위치는 수위를 내지 않는다(water_level_m: null). water_area_km2 는 탐지 마스크에서 구간 안 수체 화소를 센 값이다."
+        )
+        return result
 
     def series_rows(
         self, region_id: str, station_id: str, *, start: Date | None = None, end: Date | None = None

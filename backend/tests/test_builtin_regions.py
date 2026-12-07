@@ -116,7 +116,11 @@ def test_satellite_locations_sit_on_their_gauge_anchor(region_id: str, tmp_path:
             assert abs(distance - location["snap_distance_m"]) < 5.0, (loc_id, distance, location["snap_distance_m"])
         gauge = location.get("gauge_station")
         if gauge is not None:
-            assert links.get(gauge) == loc_id, (loc_id, gauge)
+            if location.get("area_only"):
+                # 면적 전용 위치는 지점 이름만 적고 수위 산출 연결(links)에는 넣지 않는다 — 전망·지표 범위가 바뀌지 않게
+                assert gauge not in links, (loc_id, gauge)
+            else:
+                assert links.get(gauge) == loc_id, (loc_id, gauge)
             station = stations[gauge]
             xs, ys = transform("EPSG:4326", "EPSG:32652", [station["lon"], anchor[0]], [station["lat"], anchor[1]])
             assert ((xs[0] - xs[1]) ** 2 + (ys[0] - ys[1]) ** 2) ** 0.5 < 5.0, (loc_id, "수위계 좌표 ≠ anchor")

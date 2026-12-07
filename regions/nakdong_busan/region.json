@@ -232,6 +232,12 @@
     },
     "notes": "WBMS 위성 수위 산출 지점 4곳(jeongcheon·hupo·gimhae·gupo) 중 WAMIS 일 수위계와 연결한 곳은 구포대교(gupo, 2022680)·정천교(jeongcheon, 2022685)·호포대교(hupo, 2022670) 3곳. gimhae(2022640)는 공개 일 수위계가 없다."
   },
+  "liaison": {
+    "site_ids": {
+      "smss": "busan"
+    },
+    "note_ko": "다른 시스템이 이 지역을 부르는 이름. smss = 3세부 통합 화면의 사이트 id. 장면 파이프라인 예측 결과의 input.source_metadata.site_id 로 나간다."
+  },
   "forecast": {
     "artifacts_dir": "models/gauge",
     "horizons_report": [

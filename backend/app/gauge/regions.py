@@ -141,6 +141,15 @@ def _optional_float(value: Any) -> float | None:
     return number if number == number else None
 
 
+def level_record_key(record: Mapping[str, Any]) -> tuple[str, str, str]:
+    """위성 수위 기록의 동일성 — (날짜, 위치, 센서). 날짜는 YYYYMMDD 도 YYYY-MM-DD 로 맞춘다."""
+
+    text = str(record.get("date") or "").strip()
+    if len(text) == 8 and text.isdigit():
+        text = f"{text[:4]}-{text[4:6]}-{text[6:]}"
+    return text[:10], str(record.get("loc_id") or "").lower(), str(record.get("satellite") or "").lower()
+
+
 @dataclass(slots=True)
 class RegionRecord:
     id: str
@@ -198,13 +207,41 @@ class RegionRecord:
     def satellite_links(self) -> dict[str, str]:
         return dict(self.manifest.get("gauge", {}).get("satellite_location_links") or {})
 
+    def builtin_manifest(self) -> dict[str, Any]:
+        """사용자 사본이 가린 내장 지역의 `region.json`. 가린 내장본이 없으면 {}."""
+
+        if self.builtin_path is None:
+            return {}
+        try:
+            payload = json.loads((self.builtin_path / "region.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
     def satellite_locations(self) -> dict[str, dict[str, Any]]:
-        """위성 수위 산출 위치(AOI) — `satellite.locations` (loc_id → 경위도 상자·연결 지점). 없으면 {}."""
+        """위성 위치(AOI) — `satellite.locations` (loc_id → 경위도 상자·연결 지점). 없으면 {}.
+
+        사용자 사본의 `region.json` 은 사본이 생긴 날의 위치 표다. 그 뒤 앱이 더한 내장 위치(예: 면적 전용 위치 금강1교,
+        2026-12-07)는 내장본에서 잇는다 — 같은 loc_id 는 사본 것이 이긴다. 앱 묶음만 바꿔도 돌고 있는 설치본에 보이게 하려는 것.
+        """
 
         raw = (self.manifest.get("satellite") or {}).get("locations") or {}
-        if not isinstance(raw, Mapping):
-            return {}
-        return {str(k): dict(v) for k, v in raw.items() if isinstance(v, Mapping)}
+        out = {str(k): dict(v) for k, v in raw.items() if isinstance(v, Mapping)} if isinstance(raw, Mapping) else {}
+        packaged = (self.builtin_manifest().get("satellite") or {}).get("locations") or {}
+        if isinstance(packaged, Mapping):
+            for key, value in packaged.items():
+                if str(key) not in out and isinstance(value, Mapping):
+                    out[str(key)] = dict(value)
+        return out
+
+    def site_aliases(self) -> dict[str, str]:
+        """다른 시스템이 이 지역을 부르는 이름 — `liaison.site_ids` (시스템 → id). 사본에 없으면 내장본에서 읽는다."""
+
+        for manifest in (self.manifest, self.builtin_manifest()):
+            raw = (manifest.get("liaison") or {}).get("site_ids") if isinstance(manifest.get("liaison"), Mapping) else None
+            if isinstance(raw, Mapping) and raw:
+                return {str(k): str(v) for k, v in raw.items() if v}
+        return {}
 
     @property
     def satellite_levels_path(self) -> Path | None:
@@ -298,7 +335,21 @@ class RegionRecord:
         except (OSError, ValueError):
             return []
         records = payload.get("records") if isinstance(payload, Mapping) else payload
-        return [dict(r) for r in (records or []) if isinstance(r, Mapping)]
+        out = [dict(r) for r in (records or []) if isinstance(r, Mapping)]
+        # 사본 파일은 사본이 생긴 날의 내장 기록까지만 담는다. 그 뒤 앱이 더한 내장 기록(새 위치의 기록 등)은 사본에
+        # 같은 (날짜·위치·센서) 기록이 없을 때 내장본에서 잇는다 — 사본 기록은 지우는 길이 없어 되살아나는 것이 없다.
+        if self.builtin_path is not None:
+            rel = (self.manifest.get("satellite") or {}).get("levels_file") or "satellite/levels.json"
+            packaged_path = self.builtin_path / rel
+            if packaged_path.is_file() and packaged_path.resolve() != path.resolve():
+                try:
+                    packaged = json.loads(packaged_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    packaged = {}
+                extra = packaged.get("records") if isinstance(packaged, Mapping) else packaged
+                seen = {level_record_key(r) for r in out}
+                out.extend(dict(r) for r in (extra or []) if isinstance(r, Mapping) and level_record_key(r) not in seen)
+        return out
 
 
 @dataclass(slots=True)
@@ -723,7 +774,14 @@ class RegionRegistry:
             stat = path.stat()
         except OSError:
             return []
-        key = (str(path), stat.st_mtime_ns, stat.st_size, json.dumps(record.satellite_links(), ensure_ascii=False, sort_keys=True))
+        links = record.satellite_links()
+        # 수위 산출로 연결되지 않은 위치(면적 전용 위치 등)도 위치 표에 지점 이름이 적혀 있으면 그 위치 id 로 지점을 찾게 한다
+        area_locations = {
+            str(loc.get("gauge_station")): str(loc_id)
+            for loc_id, loc in record.satellite_locations().items()
+            if loc.get("gauge_station") and str(loc.get("gauge_station")) not in links
+        }
+        key = (str(path), stat.st_mtime_ns, stat.st_size, json.dumps([links, area_locations], ensure_ascii=False, sort_keys=True))
         cache = getattr(self, "_station_index_cache", None)
         if cache is None:
             cache = self._station_index_cache = {}
@@ -734,7 +792,6 @@ class RegionRegistry:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return []
-        links = record.satellite_links()
         declared = {str(item.get("id")): item for item in payload.get("stations", []) if isinstance(item, Mapping)}
         index: list[dict[str, str]] = []
         for station_id in (payload.get("series") or {}):
@@ -744,6 +801,7 @@ class RegionRegistry:
                 "name": str(meta.get("name") or station_id),
                 "source_code": str(meta.get("source_code") or ""),
                 "satellite_location": str(links.get(str(station_id)) or ""),
+                "area_location": area_locations.get(str(station_id), ""),
             })
         cache[region_id] = (key, index)
         return index
@@ -751,7 +809,8 @@ class RegionRegistry:
     def resolve_station_id(self, region_id: str, key: str) -> str:
         """경로에 온 지점 표기를 실제 지점 id 로 바꾼다 — 연계 모듈이 위성 위치 id(daecheong)나 WAMIS 코드로 불러도 닿게.
 
-        순서: 지점 id 그대로 → 위성 위치 id(`gauge.satellite_location_links` 의 값) → 원천 관측소 코드 → 표시 이름.
+        순서: 지점 id 그대로 → 위성 위치 id(`gauge.satellite_location_links` 의 값) → 면적 전용 위치 id(위치 표의
+        `gauge_station` 으로 이어진 것, 예: geumgang1gyo) → 원천 관측소 코드 → 표시 이름.
         어느 것에도 맞지 않으면 받은 값을 그대로 돌려준다(없는 지점의 404, 새 지점 업로드가 예전처럼 동작).
         """
 
@@ -765,7 +824,7 @@ class RegionRegistry:
         if any(item["id"] == text for item in index):
             return text
         lowered = text.lower()
-        for field_name in ("satellite_location", "source_code", "name"):
+        for field_name in ("satellite_location", "area_location", "source_code", "name"):
             hits = [item["id"] for item in index if item[field_name] and item[field_name].lower() == lowered]
             if len(hits) == 1:
                 return hits[0]
