@@ -173,11 +173,16 @@ async def list_scenes(
         "탐지하며 컨테이너에는 `--sensor iceye` 로 넘긴다(산출물 이름 `WB_<TB>_ICEYE_*`). `image_date`: YYYY-MM-DD 또는 YYYYMMDD. "
         "`acquisition_time`(선택): HH:MM:SS/HHMMSS, 기본 000000 — 전처리 파일명 `Pre_<TB>_<센서라벨>_<yyyymmddTHHMMSS>.tif`(Umbra 는 UMBRA) 와 "
         "①사이드카 `AcquisitionDateTime` 에 쓴다.\n"
-        "- `pre_file`(업로드) 또는 `pre_path`(서버 경로, 허용 루트 안만). `mask_file` 을 주면 탐지를 건너뛰고 그 마스크를 쓴다. "
+        "- `pre_file`(업로드) 또는 `pre_path`(서버 경로, 허용 루트 안만). **탐지 모델 입력 규격(① 전처리 영상)** 이어야 한다: "
+        "SAR(ICEYE·Umbra) 1밴드 γ⁰ dB, 광학(PlanetScope) 4밴드 B·G·R·NIR 반사율, 둘 다 EPSG:32652 · 3 m GeoTIFF. 밴드 수가 다르거나 "
+        "투영 좌표계가 아니면 탐지 전에 `register` 단계에서 실패로 끝나고 사유에 변환 스크립트 이름이 적힌다. 원본(ICEYE SLC·Umbra SICD·"
+        "Planet 8밴드)은 `scripts/` 의 변환 스크립트로 먼저 바꾼다. `mask_file` 을 주면 탐지를 건너뛰고 그 마스크를 쓴다(영상 규격은 안 본다). "
         "`mask3_file`(선택, SAR): 3-class 마스크(0=유효,1=제외,2=바다; 영상과 같은 격자). 없으면 날짜별 인수 마스크 → 인접 날짜 마스크 → "
         "영상 유효 범위로 생성(바다 없음 가정, 경고) 순으로 쓴다.\n"
         "- 연계 파라미터 6종(order_id·scene_id·work_id·algm_id·product_type·product_id)은 탐지 잡·규약 파일명·완료 로그에 그대로 쓰인다.\n"
-        "- 같은 장면(`<yyyymmdd>_<센서>`)의 파이프라인이 돌고 있으면 409. 잘못된 입력은 422, 모르는 지역은 404."
+        "- 부산 ICEYE 의 ③ 위성 수위는 장면 격자에 맞춘 날짜별 DEM 이 필요하다. 인수 자료에 없는 날짜는 NGII 3 m DEM 을 장면 격자로 "
+        "옮겨 자동으로 만든다(경고에 남는다).\n"
+        "- 같은 지역의 같은 장면(`<yyyymmdd>_<센서>`) 파이프라인이 돌고 있으면 409. 잘못된 입력은 422, 모르는 지역은 404."
     ),
 )
 async def submit_scene(

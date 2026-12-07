@@ -260,6 +260,36 @@ def test_pipeline_leaves_an_area_record_next_to_the_level_records(tmp_path: Path
     assert len([r for r in _day_records(client, "2020-03-01") if r["loc_id"] == "span"]) == 1
 
 
+def test_scene_folder_files_keep_level_records_apart_and_forecast_the_linked_station(tmp_path: Path) -> None:
+    client = _pipeline_app(tmp_path, locations={"span": SPAN_LOCATION})
+    _seed_busan_optic_dem(client)
+    _post_planet_scene(client, tmp_path, "20200301")
+    files = "/api/v1/scenes/20200301_PlanetScope/files"
+    # levels.json: 받는 쪽이 water_level_m 을 숫자로 읽는 records 에는 수위 기록만, 면적만 센 기록은 따로
+    levels = client.get(f"{files}/levels.json").json()
+    assert levels["n"] == len(levels["records"]) >= 1
+    assert all(r["water_level_m"] is not None and not r.get("area_only") for r in levels["records"])
+    assert levels["n_area_only"] == 1 and [r["loc_id"] for r in levels["area_only_records"]] == ["span"]
+    assert levels["area_only_records"][0]["water_level_m"] is None
+    assert levels["area_only_records"][0]["water_area_km2"] == pytest.approx(SPAN_AREA_KM2)
+    assert "area_only_records" in levels["note_ko"]
+    # level_forecast.json: 면적 전용 위치에 이어진 지점(B)의 수위 전망도 같이 나간다
+    forecast = client.get(f"{files}/level_forecast.json").json()
+    assert {s["station_id"]: s["loc_id"] for s in forecast["stations"]} == {"A": "gupo", "B": "span"} and forecast["n"] == 2
+    # 이미 써 둔 전망 파일을 다시 쓸지 볼 때도 같은 지점 목록을 쓴다(다르면 매번 '지점 구성 변경'으로 다시 쓴다)
+    assert client.app.state.scene_pipeline._region_links(REGION_ID) == {"A": "gupo", "B": "span"}
+
+
+def test_scene_levels_file_has_no_area_only_part_without_such_locations(tmp_path: Path) -> None:
+    client = _pipeline_app(tmp_path)
+    _seed_busan_optic_dem(client)
+    _post_planet_scene(client, tmp_path, "20200301")
+    levels = client.get("/api/v1/scenes/20200301_PlanetScope/files/levels.json").json()
+    assert levels["n"] == len(levels["records"]) >= 1 and "area_only_records" not in levels and "n_area_only" not in levels
+    forecast = client.get("/api/v1/scenes/20200301_PlanetScope/files/level_forecast.json").json()
+    assert [s["station_id"] for s in forecast["stations"]] == ["A"]
+
+
 def test_area_record_is_kept_even_when_the_level_step_cannot_run(tmp_path: Path) -> None:
     """③ 수위 산출이 건너뛰어져도(DEM 없음) 면적 전용 기록은 남고, 사유는 단계 설명에 적힌다."""
 

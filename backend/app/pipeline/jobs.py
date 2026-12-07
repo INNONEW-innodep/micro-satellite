@@ -537,12 +537,16 @@ class ScenePipelineJobs:
 
     def _region_links(self, region_id: str) -> dict[str, Any]:
         try:
-            manifest = getattr(self.services.regions.get(region_id), "manifest", None) or {}
+            region = self.services.regions.get(region_id)
         except Exception:  # noqa: BLE001
             return {}
+        manifest = getattr(region, "manifest", None) or {}
         gauge_cfg = manifest.get("gauge") or {}
         if not gauge_cfg.get("available", True):
             return {}
+        forecast_links = getattr(region, "gauge_forecast_links", None)
+        if callable(forecast_links):  # 납품 단계(steps._level_forecast_payload)와 같은 지점 목록이어야 한다
+            return dict(forecast_links())
         return dict(gauge_cfg.get("satellite_location_links") or {})
 
     def refresh_level_forecasts(

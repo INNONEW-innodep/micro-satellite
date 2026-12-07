@@ -207,6 +207,20 @@ class RegionRecord:
     def satellite_links(self) -> dict[str, str]:
         return dict(self.manifest.get("gauge", {}).get("satellite_location_links") or {})
 
+    def gauge_forecast_links(self) -> dict[str, str]:
+        """장면의 수위 전망 파일(level_forecast.json)에 실을 지점 — 지점 id → 위성 위치 id.
+
+        위성 수위와 연결된 지점(`gauge.satellite_location_links`)에, 위치 표의 `gauge_station` 으로만 이어진 지점
+        (면적 전용 위치, 예: 금강1교 → geumgang1gyo)을 잇는다.
+        """
+
+        links = self.satellite_links()
+        for loc_id, loc in self.satellite_locations().items():
+            station = str(loc.get("gauge_station") or "")
+            if station and station not in links:
+                links[station] = loc_id
+        return links
+
     def builtin_manifest(self) -> dict[str, Any]:
         """사용자 사본이 가린 내장 지역의 `region.json`. 가린 내장본이 없으면 {}."""
 

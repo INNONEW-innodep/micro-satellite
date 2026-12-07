@@ -85,6 +85,19 @@ DEM_BY_TESTBED: dict[str, dict[str, str]] = {
         "OPTIC": "DEM_daecheong_ngii3m/daecheong_ngii_32652_3m_topofilled.tif",
     },
 }
+# SAR 날짜별 정렬 DEM 이 없는 날짜(새로 들어온 영상)에 장면 격자로 옮겨 쓸 원본 DEM — 06_aux 기준 상대경로.
+# 인수 패키지의 날짜별 DEM 네 장은 이 파일을 그 날짜 장면 격자에 쌍선형으로 옮긴 것과 화소 값이 전부 같다
+# (2026-12-07 확인, 20200415 3.98억 화소 차이 0). 같은 방식으로 새 날짜 것을 만든다.
+DEM_ALIGN_SOURCE: dict[str, str] = {"busan": "DEM_busan_ngii3m/ngii_busan_32652_3m_topofilled.tif"}
+DEM_ALIGNED_WARNING = "③ 날짜별 정렬 DEM 이 없어 NGII 3 m DEM 을 장면 격자에 맞춰 만들어 썼다(쌍선형, 인수 패키지의 날짜별 DEM 과 같은 방식)"
+# 탐지 모델이 받는 ① 전처리 영상의 밴드 수(인수 매뉴얼 IO_SPEC §6.2) — SAR γ⁰ dB 1밴드, 광학 B·G·R·NIR 4밴드
+PRE_BAND_COUNT: dict[str, int] = {"SAR": 1, "OPTIC": 4}
+PRE_CONVERTER_HINT: dict[str, str] = {
+    "SAR": "원본(ICEYE SLC·Umbra SICD)은 scripts/iceye_slc_ingest.py + iceye_geocode.py, scripts/umbra_sicd_to_pre.py 로 먼저 변환한다",
+    "OPTIC": "PlanetScope 8밴드 composite 는 scripts/planet_composite_to_pre.py 로 먼저 변환한다",
+}
+PRE_CRS = "EPSG:32652"
+PRE_PIXEL_M = 3.0
 # 컨테이너 3-class 마스크 값(infer_core.apply_ocean_mask): 0=유효 SAR, 1=제외(nodata), 2=바다
 MASK3_VALID = 0
 MASK3_EXCLUDE = 1
@@ -122,6 +135,90 @@ def utc_now_iso() -> str:
 def iso_date(digits: str) -> str:
     text = str(digits)
     return f"{text[:4]}-{text[4:6]}-{text[6:8]}" if len(text) >= 8 and text[:8].isdigit() else text[:10]
+
+
+def same_grid(first: Path, second: Path) -> bool:
+    """두 GeoTIFF 의 격자(좌표계·원점·화소·크기)가 같은가. 읽지 못하면 False."""
+
+    try:
+        import rasterio
+
+        with rasterio.open(first) as a, rasterio.open(second) as b:
+            return a.crs == b.crs and a.transform == b.transform and a.width == b.width and a.height == b.height
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def write_aligned_dem(source: Path, grid_like: Path, target: Path) -> Path:
+    """단일 DEM(source)을 장면 격자(grid_like 의 좌표계·원점·화소·크기)에 쌍선형으로 옮겨 target 에 쓴다.
+
+    장면 한 장이 4억 화소라 통째로 올리지 않고 블록 단위로 쓴다(부산 ICEYE 한 장 15초 안팎).
+    임시 파일에 쓴 뒤 이름을 바꿔, 쓰다 만 파일이 남지 않게 한다.
+    """
+
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.vrt import WarpedVRT
+
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".part")
+    try:
+        with rasterio.Env(GDAL_CACHEMAX=256), rasterio.open(grid_like) as ref, rasterio.open(source) as src:
+            if ref.crs is None or src.crs is None:
+                raise ValueError("좌표계가 없는 파일은 맞출 수 없음")
+            nodata = src.nodata if src.nodata is not None else -9999.0
+            profile = {
+                "driver": "GTiff", "dtype": "float32", "count": 1, "crs": ref.crs, "transform": ref.transform,
+                "width": ref.width, "height": ref.height, "nodata": nodata,
+                "tiled": True, "blockxsize": 512, "blockysize": 512, "compress": "deflate", "predictor": 3, "bigtiff": "IF_SAFER",
+            }
+            with WarpedVRT(
+                src, crs=ref.crs, transform=ref.transform, width=ref.width, height=ref.height,
+                resampling=Resampling.bilinear, src_nodata=nodata, nodata=nodata,
+            ) as vrt, rasterio.open(temporary, "w", **profile) as dst:
+                for _, window in dst.block_windows(1):
+                    dst.write(vrt.read(1, window=window).astype("float32", copy=False), 1, window=window)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
+def pre_image_problems(path: Path, sensor_type: str) -> tuple[list[str], list[str]]:
+    """전처리 영상이 탐지 모델 입력 규격(① Pre)인지 본다 — (탐지를 막을 사유, 알리기만 할 사유).
+
+    밴드 수가 다르거나 미터 단위 좌표계가 아니면 모델이 엉뚱한 마스크를 내거나 죽으므로 탐지 전에 멈춘다.
+    좌표계·화소 크기가 규격(EPSG:32652, 3 m)과 다른 것은 돌 수는 있어 경고로만 남긴다.
+    """
+
+    errors: list[str] = []
+    notes: list[str] = []
+    kind = str(sensor_type or "").upper()
+    try:
+        import rasterio
+
+        with rasterio.open(path) as src:
+            count, crs, transform = src.count, src.crs, src.transform
+    except Exception as exc:  # noqa: BLE001
+        return [f"전처리 영상을 GeoTIFF 로 읽지 못함({exc.__class__.__name__}: {exc})"], notes
+    expected = PRE_BAND_COUNT.get(kind)
+    if expected is not None and count != expected:
+        errors.append(
+            f"전처리 영상의 밴드가 {count}개 — {kind} 탐지 모델은 {expected}밴드 전처리 영상(① Pre 규격)을 받는다. "
+            + PRE_CONVERTER_HINT.get(kind, "")
+        )
+    if crs is None:
+        errors.append("전처리 영상에 좌표계가 없음 — EPSG:32652(UTM 52N) GeoTIFF 여야 면적·수위를 셀 수 있다")
+    elif not crs.is_projected:
+        errors.append(f"전처리 영상의 좌표계가 경위도({crs.to_string()}) — 미터 단위 투영 좌표 EPSG:32652 로 다시 만들어야 한다")
+    else:
+        if crs.to_string().upper() != PRE_CRS:
+            notes.append(f"전처리 영상의 좌표계가 {crs.to_string()} — 규격은 {PRE_CRS}")
+        pixel = (abs(transform.a) + abs(transform.e)) / 2.0
+        if abs(pixel - PRE_PIXEL_M) > 0.1:
+            notes.append(f"전처리 영상의 화소가 {pixel:.2f} m — 규격은 {PRE_PIXEL_M:.0f} m (모델 학습 해상도와 달라 탐지 품질이 떨어질 수 있다)")
+    return errors, notes
 
 
 def link_or_copy(source: Path, target: Path) -> Path:
@@ -622,6 +719,13 @@ class ScenePipelineRunner:
         mask = Path(internal["mask_source"]) if internal.get("mask_source") else None
         if mask is not None and not mask.is_file():
             raise FileNotFoundError(f"마스크 파일이 없음: {mask}")
+        if mask is None and (record.get("options") or {}).get("detect", True):
+            # 이 영상이 그대로 탐지 모델에 들어간다 — 규격이 아니면 엉뚱한 마스크가 나오기 전에 여기서 멈춘다
+            problems, notes = pre_image_problems(pre_tif, str(record.get("sensor_type") or ""))
+            if problems:
+                raise ValueError(" / ".join(problems))
+            for note in notes:
+                self._warn(record, note)
         gt = Path(internal["gt_source"]) if internal.get("gt_source") else None
         result = self.services.gauge_service.register_scene(
             record["region_id"],
@@ -923,15 +1027,18 @@ class ScenePipelineRunner:
         if not dem_rel:
             raise StepSkipped(f"테스트베드 '{testbed}' × {sensor_type} 용 DEM 경로가 정의되지 않음 (pipeline.steps.DEM_BY_TESTBED)")
         dem_host = Path(wbms_settings.aux_dir) / dem_rel
-        if not dem_host.exists():
+        dated_dir = not dem_rel.lower().endswith((".tif", ".tiff"))  # 날짜별 정렬 DEM 폴더(SAR) — 단일 파일이 아니다
+        if not dem_host.exists() and not dated_dir:
             raise StepSkipped(f"③ DEM 없음: {dem_host}")
         date_digits = str(internal["date_digits"])
-        if dem_host.is_dir():
+        dem_container = f"/aux/{dem_rel}"
+        dem_mount: tuple[Path, str, bool] | None = None
+        if dated_dir:
             dated = dem_host / f"{date_digits}_DEM_32652.tif"
             if not dated.is_file():
-                raise StepSkipped(
-                    f"{date_digits} 용 날짜별 정렬 DEM 없음: {dated} — SAR 는 장면 격자에 맞춘 DEM 이 있어야 ③ 이 돈다"
-                )
+                # 새로 들어온 SAR 날짜 — 인수 패키지와 같은 방식으로 이 장면 격자의 DEM 을 만들어 그 폴더를 준다
+                dem_mount = (self._aligned_dem_dir(record, mask, testbed, date_digits, dated), "/dem", True)
+                dem_container = "/dem"
         stations = [str(s) for s in (wbms.catalog.testbed(testbed).get("stations") or [])]
         if not stations:
             raise StepSkipped(f"테스트베드 '{testbed}' 에 AOI 지점 목록이 없음")
@@ -941,7 +1048,6 @@ class ScenePipelineRunner:
         # 컨테이너 --sensor 와 산출물 표기: 빌린 모델로 도는 센서(umbra)는 iceye/ICEYE 로 돈다(카탈로그 module_sensor).
         # 호스트 출력 디렉터리(wlwa/<sensor_key>)와 levels 기록의 satellite 는 카탈로그 키·표시명을 그대로 쓴다.
         module_sensor, module_name = self._module_sensor(record)
-        dem_container = f"/aux/{dem_rel}"
         fusion_root = Path(wbms_settings.fusion_work_dir)
         records: list[dict[str, Any]] = []
         failures: list[str] = []
@@ -955,6 +1061,8 @@ class ScenePipelineRunner:
                 (wb_input, "/wb", True),
                 (out_dir, "/out", False),
             ]
+            if dem_mount is not None:
+                mounts.append(dem_mount)
             argv = docker_prefix(wbms_settings.docker_bin, wbms_settings.docker_image, mounts)
             argv += [
                 "python3", f"{CONTAINER_MODULE_DIR}/calc_wlwa.py",
@@ -986,6 +1094,31 @@ class ScenePipelineRunner:
         for failure in failures:
             self._warn(record, f"③ calc_wlwa 실패: {failure}")
         return records
+
+    def _aligned_dem_dir(self, record: dict[str, Any], mask: Path, testbed: str, date_digits: str, missing: Path) -> Path:
+        """날짜별 정렬 DEM 이 없는 SAR 장면 — 테스트베드의 단일 DEM 을 이 장면(마스크) 격자에 맞춰 만든 폴더를 돌려준다.
+
+        폴더에는 모듈이 찾는 이름(<yyyymmdd>_DEM_32652.tif) 하나만 둔다. 이미 같은 격자로 만들어 둔 것이 있으면 다시 쓰지 않는다.
+        만들 원본이 없거나 만들지 못하면 StepSkipped(탐지·면적·예측은 계속).
+        """
+
+        wbms_settings = self.services.wbms_settings
+        source_rel = DEM_ALIGN_SOURCE.get(testbed)
+        source = Path(wbms_settings.aux_dir) / source_rel if source_rel else None
+        if source is None or not source.is_file():
+            raise StepSkipped(
+                f"{date_digits} 용 날짜별 정렬 DEM 없음: {missing} — SAR 는 장면 격자에 맞춘 DEM 이 있어야 ③ 이 돈다"
+                + (f" (장면 격자로 옮길 원본 DEM 도 없음: {source})" if source is not None else "")
+            )
+        target_dir = Path(wbms_settings.fusion_work_dir) / "dem_aligned" / testbed / date_digits
+        target = target_dir / f"{date_digits}_DEM_32652.tif"
+        if not (target.is_file() and same_grid(target, mask)):
+            try:
+                write_aligned_dem(source, mask, target)
+            except Exception as exc:  # noqa: BLE001 — DEM 을 못 만들어도 나머지 단계는 간다
+                raise StepSkipped(f"{date_digits} 용 날짜별 정렬 DEM 을 만들지 못함: {exc.__class__.__name__}: {exc}") from exc
+        self._warn(record, DEM_ALIGNED_WARNING)
+        return target_dir
 
     def _stage_wb_input(self, record: dict[str, Any], mask: Path) -> Path:
         """③ 입력 디렉터리를 장면 하나짜리로 꾸민다 — calc_wlwa 는 ``WB_*_qc.json``(COMPLETE)·``.tif``·``_meta.json`` 을 본다.
@@ -1215,6 +1348,9 @@ class ScenePipelineRunner:
         manifest = getattr(region, "manifest", None) or {}
         gauge_cfg = manifest.get("gauge") or {}
         links = dict(gauge_cfg.get("satellite_location_links") or {})
+        forecast_links = getattr(region, "gauge_forecast_links", None)
+        if callable(forecast_links):
+            links = dict(forecast_links())  # 면적 전용 위치(금강1교 등)에 이어진 지점까지
         if not gauge_cfg.get("available", True) or not links:
             out["reason_ko"] = "이 지역은 위성 구역과 연결된 지상 수위계 지점이 없습니다(region.json gauge.satellite_location_links)."
             return out
@@ -1308,12 +1444,21 @@ class ScenePipelineRunner:
             "note_ko": "water_area_km2 는 장면 촬영범위 안 면적, area_common_frame_km2 는 센서별 공통 격자 면적(날짜 간 비교용).",
         })
         files.append("area.json")
-        levels = internal.get("levels") or []
-        write_json(folder / "levels.json", {
+        # records 는 예전처럼 수위가 있는 기록만 — 받는 쪽이 water_level_m 을 숫자로 읽는다. 수위 없이 면적만 센
+        # 위치(면적 전용 위치, 예: 금강1교)의 기록은 area_only_records 로 따로 싣는다.
+        all_levels = internal.get("levels") or []
+        levels = [r for r in all_levels if not r.get("area_only")]
+        area_only = [r for r in all_levels if r.get("area_only")]
+        levels_doc: dict[str, Any] = {
             "schema": LEVELS_SCHEMA, "region_id": region_id, "scene_id": scene_id, "date": iso,
             "records": levels, "n": len(levels),
             "note_ko": "이 장면(촬영일)의 ③ 위성 수위 기록. 지역 전체 기록은 levels_url.",
-        })
+        }
+        if area_only:
+            levels_doc["area_only_records"] = area_only
+            levels_doc["n_area_only"] = len(area_only)
+            levels_doc["note_ko"] += " area_only_records 는 수위 없이 수체 면적만 센 위치의 기록(water_level_m=null)."
+        write_json(folder / "levels.json", levels_doc)
         files.append("levels.json")
         prediction = internal.get("prediction")
         write_json(folder / "prediction.json", prediction or {

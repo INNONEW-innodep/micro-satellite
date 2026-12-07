@@ -158,3 +158,16 @@ def test_reset_keeps_user_copy_that_has_user_scenes(tmp_path: Path) -> None:
     registry.reset_user_artifacts("nakdong_busan")
 
     assert user_region.is_dir() and (user_region / "satellite" / "scenes.json").is_file()
+
+
+def test_scene_level_forecast_covers_stations_behind_area_only_locations(tmp_path: Path) -> None:
+    """장면의 수위 전망 파일에 싣는 지점 — 대청은 금강1교가 더해지고, 부산은 위성 수위 연결 그대로다."""
+
+    registry = _registry(tmp_path)
+    daecheong = registry.get("geum_daecheong")
+    links = daecheong.gauge_forecast_links()
+    assert links["금강1교"] == "geumgang1gyo"
+    assert {k: v for k, v in links.items() if k != "금강1교"} == daecheong.satellite_links()
+    assert daecheong.manifest["gauge"]["satellite_location_links"] == daecheong.satellite_links(), "수위 연결 표는 그대로"
+    busan = registry.get("nakdong_busan")
+    assert busan.gauge_forecast_links() == busan.satellite_links()
