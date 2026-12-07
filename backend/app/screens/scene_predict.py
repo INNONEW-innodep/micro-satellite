@@ -8,9 +8,9 @@
 from __future__ import annotations
 
 from datetime import date as Date
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
@@ -54,15 +54,21 @@ def _jobs(request: Request) -> ScenePipelineJobs:
         "면적을 `summary.later_frames[]` {date, scene_id, water_area_km2} 로 돌려준다. 전체 결과는 `prediction_url`(GET /predictions/{id})."
     ),
 )
-async def scene_predict(scene_id: str, payload: ScenePredictRequest, request: Request) -> dict[str, Any]:
+async def scene_predict(
+    scene_id: str,
+    payload: ScenePredictRequest,
+    request: Request,
+    region_id: Annotated[str | None, Query(description="지역 id. 같은 장면 id 가 두 지역에 다 있을 때만 필요하다(안 주면 나중에 접수된 쪽)")] = None,
+) -> dict[str, Any]:
     jobs = _jobs(request)
     services = jobs.services
-    record = jobs.get(scene_id)
+
+    record = jobs.get(scene_id, region_id)
     if record is None:
-        record = await run_in_threadpool(jobs.synthesize, scene_id)
+        record = await run_in_threadpool(jobs.synthesize, scene_id, region_id)
     if record is None:
         raise HTTPException(status_code=404, detail=f"unknown scene {scene_id!r}")
-    if jobs.active(scene_id):
+    if jobs.active(scene_id, str(record["region_id"])):
         raise HTTPException(status_code=409, detail=f"장면 {scene_id} 의 파이프라인이 아직 진행 중입니다 — 끝난 뒤 다시 예측하세요")
     registry = services.prediction_service.registry
     try:
@@ -93,7 +99,7 @@ async def scene_predict(scene_id: str, payload: ScenePredictRequest, request: Re
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except (ValueError, TypeError, RuntimeError, FileNotFoundError) as exc:
         raise HTTPException(status_code=422, detail=f"예측 실패: {exc}") from exc
-    view = await run_in_threadpool(jobs.record_prediction, scene_id, summary)
+    view = await run_in_threadpool(jobs.record_prediction, scene_id, summary, str(record["region_id"]))
     prefix = services.api_prefix
     return {
         "scene_id": scene_id,

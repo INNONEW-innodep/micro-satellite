@@ -230,7 +230,7 @@ async def submit_scene(
         raise HTTPException(status_code=422, detail="pre_file 또는 pre_path 가 필요합니다(전처리 GeoTIFF)")
 
     our_scene_id = f"{date_digits}_{sensor_name}"
-    if jobs.active(our_scene_id):
+    if jobs.active(our_scene_id, region.id):
         raise HTTPException(status_code=409, detail=f"장면 {our_scene_id} 의 파이프라인이 아직 진행 중입니다 — 끝난 뒤 다시 제출하세요")
 
     satellite = region.manifest.get("satellite") or {}
@@ -327,16 +327,26 @@ async def submit_scene(
     description=(
         "`steps[]` 는 register(장면 등록)·detect(수체 탐지)·area(면적 계산)·levels(수위 산출)·predict(시계열 예측)·"
         "deliver(규약 파일·로그) 고정 순서. `status` 는 queued|running|done|failed, `progress` 0..1. "
-        "파이프라인 기록이 없어도 지역 장면 기록에 있는 scene_id 면 `pipeline_id=null` 로 합성해 돌려준다. 404: 모르는 장면."
+        "파이프라인 기록이 없어도 지역 장면 기록에 있는 scene_id 면 `pipeline_id=null` 로 합성해 돌려준다. 404: 모르는 장면.\n\n"
+        "장면 id 는 `<yyyymmdd>_<센서>` 라 같은 날 같은 센서 영상이 두 지역에 오면 같아진다. 그때는 `?region_id=` 로 지역을 "
+        "지정한다(안 주면 나중에 접수된 쪽). 응답의 `same_id_regions` 가 둘 이상이면 그런 경우다."
     ),
 )
-async def scene_status(scene_id: str, request: Request) -> dict[str, Any]:
+async def scene_status(
+    scene_id: str,
+    request: Request,
+    region_id: Annotated[str | None, Query(description="지역 id. 같은 날 같은 센서 영상이 두 지역에 다 있을 때만 필요하다(안 주면 나중에 접수된 쪽). GET /scenes 의 items[].region_id")] = None,
+) -> dict[str, Any]:
     jobs = _jobs(request)
-    record = jobs.get(scene_id)
+    record = jobs.get(scene_id, region_id)
     if record is None:
-        record = await run_in_threadpool(jobs.synthesize, scene_id)
+        record = await run_in_threadpool(jobs.synthesize, scene_id, region_id)
     if record is None:
-        raise HTTPException(status_code=404, detail=f"unknown scene {scene_id!r}")
+        where = f" in region {region_id!r}" if region_id else ""
+        raise HTTPException(status_code=404, detail=f"unknown scene {scene_id!r}{where}")
+    regions = jobs.regions_of(scene_id)
+    if len(regions) > 1:
+        record = {**record, "same_id_regions": regions}
     return record
 
 
@@ -345,15 +355,22 @@ async def scene_status(scene_id: str, request: Request) -> dict[str, Any]:
     summary="Download one file from the scene output folder",
     description=(
         "장면 산출 폴더(`outputs.folder`)의 파일 하나 — 규약 파일(PT…tif)·마스크(WB_…tif)·quicklook.png·overlay.png·"
-        "area.json·levels.json·prediction.json·status.json. `name` 은 파일명(basename)만 허용하며 경로 구분자·`..` 은 404."
+        "area.json·levels.json·prediction.json·level_forecast.json·status.json. `name` 은 파일명(basename)만 허용하며 경로 구분자·`..` 은 404. "
+        "같은 장면 id 가 두 지역에 있으면 `?region_id=` 로 지역을 지정한다(안 주면 나중에 접수된 쪽)."
     ),
     response_class=FileResponse,
 )
-async def scene_file(scene_id: str, name: str, request: Request) -> FileResponse:
+async def scene_file(
+    scene_id: str,
+    name: str,
+    request: Request,
+    region_id: Annotated[str | None, Query(description="지역 id. 같은 날 같은 센서 영상이 두 지역에 다 있을 때만 필요하다(안 주면 나중에 접수된 쪽). GET /scenes 의 items[].region_id")] = None,
+) -> FileResponse:
     jobs = _jobs(request)
-    folder = jobs.folder_for(scene_id)
+    folder = jobs.folder_for(scene_id, region_id)
     if folder is None:
-        raise HTTPException(status_code=404, detail=f"unknown scene {scene_id!r} (no pipeline record)")
+        where = f" in region {region_id!r}" if region_id else ""
+        raise HTTPException(status_code=404, detail=f"unknown scene {scene_id!r}{where} (no pipeline record)")
     if name != Path(name).name or name in {"", ".", ".."} or name.startswith("."):
         raise HTTPException(status_code=404, detail=f"{name!r} is not a file of scene {scene_id}")
     base = folder.resolve()

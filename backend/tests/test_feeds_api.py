@@ -405,11 +405,11 @@ def test_refresh_modes_scene_filter_old_files_and_model_change(scenes: TestClien
     # 돌고 있는 장면은 건드리지 않는다
     jobs = scenes.app.state.scene_pipeline
     with jobs._lock:
-        jobs._records["20231229_ICEYE"]["status"] = "running"
+        jobs._find("20231229_ICEYE")["status"] = "running"
     running = _items(_refresh(scenes, mode="all"))
     assert running["20231229_ICEYE"]["action"] == "skipped" and running["20231229_ICEYE"]["reason"] == "active"
     with jobs._lock:
-        jobs._records["20231229_ICEYE"]["status"] = "done"
+        jobs._find("20231229_ICEYE")["status"] = "done"
     assert scenes.post("/api/v1/scenes/level-forecast/refresh", json={"region_id": "nope"}).status_code == 404
     assert scenes.post("/api/v1/scenes/level-forecast/refresh", json={"mode": "sometimes"}).status_code == 422
     assert scenes.post("/api/v1/scenes/level-forecast/refresh").status_code == 200  # 본문 없이도 된다(모든 지역, needed)

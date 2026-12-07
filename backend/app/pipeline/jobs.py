@@ -189,12 +189,29 @@ class ScenePipelineJobs:
         self.services = services
         self.scenes_root = services.scenes_root
         self._lock = threading.RLock()
-        self._records: dict[str, dict[str, Any]] = {}
+        # (지역 id, 장면 id) → 기록. 장면 id(<yyyymmdd>_<센서>)는 지역이 달라도 같을 수 있다(같은 날 PlanetScope 가 두 지역에 온 경우).
+        self._records: dict[tuple[str, str], dict[str, Any]] = {}
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="scene-pipeline")
         self.runner = ScenePipelineRunner(services, lock=self._lock, save=self._save, poll_s=poll_s)
         self.recover()
 
     # ── 영속화 ────────────────────────────────────────────────────────────
+    def _find(self, scene_id: str, region_id: str | None = None) -> dict[str, Any] | None:
+        """장면 기록 하나(락을 쥔 채 부른다). 지역을 주면 그 지역 것만, 안 주면 같은 장면 id 가운데 가장 나중에 접수된 것."""
+
+        if region_id is not None:
+            return self._records.get((str(region_id), str(scene_id)))
+        found = [record for (_, sid), record in self._records.items() if sid == str(scene_id)]
+        if not found:
+            return None
+        return max(found, key=lambda record: str(record.get("created_at") or ""))
+
+    def regions_of(self, scene_id: str) -> list[str]:
+        """이 장면 id 의 기록이 있는 지역 id 목록 — 둘 이상이면 조회에 `region_id` 를 붙여야 원하는 쪽이 나온다."""
+
+        with self._lock:
+            return sorted(rid for (rid, sid) in self._records if sid == str(scene_id))
+
     def _save(self, record: dict[str, Any]) -> None:
         folder = Path(record["internal"]["folder"])
         write_json(folder / "status.json", record)
@@ -233,16 +250,14 @@ class ScenePipelineJobs:
                     pass
                 recovered.append(str(record["scene_id"]))
             with self._lock:
-                existing = self._records.get(str(record["scene_id"]))
-                # 같은 scene_id 가 두 지역에 있으면(드묾) 최신 기록이 이긴다
-                if existing is None or str(existing.get("created_at") or "") <= str(record.get("created_at") or ""):
-                    self._records[str(record["scene_id"])] = record
+                # 폴더가 <지역>/<장면> 이라 한 지역에 같은 장면 기록은 하나뿐이다. 지역이 다르면 둘 다 남는다
+                self._records[(str(record.get("region_id") or path.parent.parent.name), str(record["scene_id"]))] = record
         return recovered
 
     # ── 접수 ──────────────────────────────────────────────────────────────
-    def active(self, scene_id: str) -> bool:
+    def active(self, scene_id: str, region_id: str | None = None) -> bool:
         with self._lock:
-            record = self._records.get(scene_id)
+            record = self._find(scene_id, region_id)
             return bool(record and record.get("status") in ACTIVE_STATUSES)
 
     def submit(self, spec: dict[str, Any]) -> dict[str, Any]:
@@ -252,7 +267,7 @@ class ScenePipelineJobs:
         region_id = str(spec["region_id"])
         folder = self.scenes_root / region_id / scene_id
         with self._lock:
-            existing = self._records.get(scene_id)
+            existing = self._records.get((region_id, scene_id))
             if existing is not None and existing.get("status") in ACTIVE_STATUSES:
                 raise SceneConflictError(
                     f"장면 {scene_id} 의 파이프라인이 아직 진행 중입니다 "
@@ -296,7 +311,7 @@ class ScenePipelineJobs:
                     "testbed_code": spec.get("testbed_code"),
                 },
             }
-            self._records[scene_id] = record
+            self._records[(region_id, scene_id)] = record
             self._save(record)
             snapshot = public_view(record)
         self._executor.submit(self._work, record)
@@ -322,9 +337,9 @@ class ScenePipelineJobs:
                     pass
 
     # ── 조회 ──────────────────────────────────────────────────────────────
-    def get(self, scene_id: str) -> dict[str, Any] | None:
+    def get(self, scene_id: str, region_id: str | None = None) -> dict[str, Any] | None:
         with self._lock:
-            record = self._records.get(scene_id)
+            record = self._find(scene_id, region_id)
             return public_view(record) if record is not None else None
 
     def list(self, region_id: str | None = None) -> list[dict[str, Any]]:
@@ -332,14 +347,18 @@ class ScenePipelineJobs:
             records = [r for r in self._records.values() if region_id is None or r.get("region_id") == region_id]
             return [summary_view(r) for r in _newest_first(records)]
 
-    def folder_for(self, scene_id: str) -> Path | None:
+    def folder_for(self, scene_id: str, region_id: str | None = None) -> Path | None:
         with self._lock:
-            record = self._records.get(scene_id)
+            record = self._find(scene_id, region_id)
             if record is None:
                 return None
             return Path(record["internal"]["folder"])
 
     def known_scene_ids(self) -> set[str]:
+        with self._lock:
+            return {sid for (_, sid) in self._records}
+
+    def known_scene_keys(self) -> set[tuple[str, str]]:
         with self._lock:
             return set(self._records)
 
@@ -391,8 +410,10 @@ class ScenePipelineJobs:
             "liaison": {key: None for key in LIAISON_KEYS}, "synthesized": True,
         }
 
-    def synthesize(self, scene_id: str) -> dict[str, Any] | None:
+    def synthesize(self, scene_id: str, region_id: str | None = None) -> dict[str, Any] | None:
         for region in self.services.regions.list():
+            if region_id is not None and region.id != region_id:
+                continue
             payload = region.scenes() or {}
             for scene in payload.get("scenes") or []:
                 if str(scene.get("scene_id")) == scene_id:
@@ -400,20 +421,20 @@ class ScenePipelineJobs:
         return None
 
     def synthesize_all(self, region_id: str | None = None) -> list[dict[str, Any]]:
-        known = self.known_scene_ids()
+        known = self.known_scene_keys()
         out: list[dict[str, Any]] = []
         for region in self.services.regions.list():
             if region_id is not None and region.id != region_id:
                 continue
             payload = region.scenes() or {}
             for scene in payload.get("scenes") or []:
-                if str(scene.get("scene_id")) in known:
+                if (region.id, str(scene.get("scene_id"))) in known:
                     continue
                 out.append(summary_view(self._synthesize(region, scene)))
         return out
 
     # ── ④ 화면의 모델 재예측 결과 반영 ─────────────────────────────────────────
-    def record_prediction(self, scene_id: str, summary: dict[str, Any]) -> dict[str, Any]:
+    def record_prediction(self, scene_id: str, summary: dict[str, Any], region_id: str | None = None) -> dict[str, Any]:
         """``POST /scenes/{scene_id}/predict`` 결과를 장면 기록에 남긴다 — ``outputs.prediction_id/url`` 갱신,
         ``predictions[]`` 이력 추가, predict 단계 detail 갱신, status.json 저장(장면 폴더에 prediction.json 이 있으면 함께).
 
@@ -423,9 +444,9 @@ class ScenePipelineJobs:
 
         prefix = self.services.api_prefix
         with self._lock:
-            record = self._records.get(scene_id)
+            record = self._find(scene_id, region_id)
             if record is None:
-                synthesized = self.synthesize(scene_id)
+                synthesized = self.synthesize(scene_id, region_id)
                 if synthesized is None:
                     raise KeyError(scene_id)
                 record = synthesized
@@ -433,7 +454,7 @@ class ScenePipelineJobs:
                 record["warnings"] = [
                     w for w in record.get("warnings") or [] if "합성한 상태" not in str(w)
                 ] + ["파이프라인 기록이 없던 기존 장면 — 모델 재예측 요청으로 장면 기록을 처음 만들었다(등록·탐지 단계는 지역 장면 기록에서 합성)"]
-                self._records[scene_id] = record
+                self._records[(str(record["region_id"]), scene_id)] = record
             record.setdefault("internal", {})["prediction"] = summary
             record.setdefault("outputs", {})["prediction_id"] = summary["prediction_id"]
             record["outputs"]["prediction_url"] = f"{prefix}/predictions/{summary['prediction_id']}"
@@ -593,7 +614,7 @@ class ScenePipelineJobs:
                 item.update(action="failed", error=str(exc) or exc.__class__.__name__)
                 continue
             with self._lock:
-                record = self._records.get(sid)
+                record = self._records.get((rid, sid))
                 if record is not None and Path(record["internal"]["folder"]) == folder and record.get("status") not in ACTIVE_STATUSES:
                     files = [f for f in record["internal"].get("files") or [] if f != "status.json"]
                     if LEVEL_FORECAST_FILE not in files:
