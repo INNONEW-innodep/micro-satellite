@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import socket
 import subprocess
 from pathlib import Path
 
@@ -152,7 +153,8 @@ def test_install_integrity_step_passes_redetected_outputs_and_ignores_message_lo
 _DOCKER_STUB = """#!/usr/bin/env bash
 # 시험용 가짜 docker — $STUB/ps 의 id 목록과 $STUB/<id> 의 한 줄(이름|상태|서비스|/app 원본|작업 폴더|프로젝트|설정 파일)만 안다
 case "$1" in
-  info|compose|image) exit 0 ;;
+  info) if [ -f "$STUB/info_error" ]; then cat "$STUB/info_error" >&2; exit 1; fi; exit 0 ;;
+  compose|image) exit 0 ;;
   ps) cat "$STUB/ps" 2>/dev/null; exit 0 ;;
   inspect) case "$*" in *com.docker.compose.service*) cat "$STUB/${@: -1}" 2>/dev/null || exit 1 ;; *) exit 1 ;; esac ;;
   *) exit 1 ;;
@@ -241,7 +243,7 @@ def test_patch_tool_keeps_the_path_compose_was_started_from(tmp_path: Path) -> N
         ("two_running", 2, "돌고 있는 설치본이 여러 개입니다"),
         ("stopped_only", 2, "돌고 있는 설치본이 없습니다"),
         ("nothing", 2, "설치본도 전체 패키지도 찾지 못했습니다"),
-        ("unpacked_only", 2, "--install"),
+        ("stopped_and_package", 2, "--install"),
     ],
 )
 def test_patch_tool_stops_and_asks_when_the_target_is_not_obvious(tmp_path: Path, case: str, code: int, text: str) -> None:
@@ -256,17 +258,15 @@ def test_patch_tool_stops_and_asks_when_the_target_is_not_obvious(tmp_path: Path
         containers = {"c1": _container("watercast", roots[0]), "c2": _container("watercast-test", roots[1])}
     elif case == "stopped_only":
         roots = [_fake_install(srv / "old" / "watercast", "20261026134841")]
-    elif case == "unpacked_only":
-        pkg = srv / "watercast-0.2.0-20261207"
-        (pkg / "app").mkdir(parents=True)
-        (pkg / "images").mkdir()
-        for name in ("update_app.sh", "common.sh", "docker-compose.yml"):
-            (pkg / name).write_text("", encoding="utf-8")
+    elif case == "stopped_and_package":  # 멈춰 있는 옛 설치본과 전체 패키지가 같이 있으면 어느 쪽인지 사람이 고른다
+        roots = [_fake_install(srv / "old" / "watercast", "20261026134841")]
+        _fake_full_package(srv)
     run = _run_patch_tool(tmp_path, tool, containers)
     assert run.returncode == code and text in run.stdout, run.stdout + run.stderr
     for root in roots:
         assert str(root) in run.stdout
         assert not (root / "logs").exists() and not list((root / "app").glob("*.tar.gz"))
+    assert not (srv / "watercast-0.2.0-20261207").exists()  # 전체 패키지를 멋대로 풀지 않는다
 
 
 def test_patch_tool_leaves_a_newer_install_alone(tmp_path: Path) -> None:
@@ -310,6 +310,235 @@ def test_patch_tool_rolls_back_and_cleans_up_when_the_new_build_fails(tmp_path: 
     assert (root / ".env").read_text(encoding="utf-8") == "WATERCAST_API_PORT=1\n"
 
 
+# ── 전체 패키지만 옮겨 둔 서버(설치본 없음): 옵션 없이 실행해도 풀기 → 패치 넣기 → 처음 설치까지 간다 ──
+
+_FAKE_INSTALL_SH = """#!/usr/bin/env bash
+# 시험용 가짜 install.sh — app/ 에서 번호가 가장 높은 묶음을 app/current 로 풀고, .env 의 포트에서 health 를 답한다
+set -e
+mkdir -p app/current logs www/api/v1
+bundle=$(ls app/watercast-app-*.tar.gz | sort | tail -1)
+tar -xzf "$bundle" -C app/current --strip-components=1
+echo "가짜 설치: $(basename "$bundle") 적재" | tee logs/install_20261210_000000.log
+[ ! -f FAIL_INSTALL ] || { echo "4/7 런타임 이미지 적재 실패(가짜)" | tee -a logs/install_20261210_000000.log; exit 5; }
+port=$(sed -n 's/^WATERCAST_API_PORT=//p' .env)
+build=$(python3 -c 'import json; print(json.load(open("app/current/VERSION.json"))["build"])')
+printf '{"status": "ok", "build": {"build": "%s"}}' "$build" > www/api/v1/health
+python3 -m http.server "$port" --bind 127.0.0.1 --directory www >/dev/null 2>&1 &
+echo $! > server.pid
+for _ in $(seq 50); do curl -fsS "http://127.0.0.1:$port/api/v1/health" >/dev/null 2>&1 && break; sleep 0.1; done
+"""
+_PKG_NAME = "watercast-0.2.0-20261207"
+
+
+def _fake_full_package(srv: Path, fail: bool = False) -> Path:
+    """설치 스크립트만 든 가짜 전체 패키지 — 서버에 tar.gz 로 옮겨만 둔 상태를 만든다(srv 는 tmp_path/srv 아래)."""
+    top = next(d for d in (srv, *srv.parents) if d.name == "srv").parent
+    stage = top / "pkgstage" / _PKG_NAME  # 찾는 범위(srv) 밖에서 만들어, 서버에는 tar.gz 만 있게 한다
+    (stage / "app").mkdir(parents=True)
+    (stage / "images").mkdir()
+    for name in ("update_app.sh", "common.sh", "docker-compose.yml"):
+        (stage / name).write_text("", encoding="utf-8")
+    (stage / ".env.example").write_text(
+        "# 설정\nWATERCAST_NAME=watercast\nWATERCAST_API_PORT=18000\nWATERCAST_UI_PORT=8501\nWATERCAST_PIPE_PORT=8502\nRUN_AS=1000:1000\nKMA_API_KEY=supersecret123\n", encoding="utf-8"
+    )
+    (stage / "install.sh").write_text(_FAKE_INSTALL_SH, encoding="utf-8")
+    (stage / "postcheck.sh").write_text('#!/usr/bin/env bash\necho "결과: 통과 1 · 실패 0 · 주의 0"\n', encoding="utf-8")
+    for name in ("install.sh", "postcheck.sh"):
+        (stage / name).chmod(0o755)
+    if fail:
+        (stage / "FAIL_INSTALL").write_text("", encoding="utf-8")
+    srv.mkdir(parents=True, exist_ok=True)
+    tar = srv / f"{_PKG_NAME}.tar.gz"
+    subprocess.run(["tar", "-C", str(stage.parent), "-czf", str(tar), _PKG_NAME], check=True)
+    return tar
+
+
+def _free_ports(n: int) -> list[str]:
+    socks = [socket.socket() for _ in range(n)]
+    for sock in socks:
+        sock.bind(("127.0.0.1", 0))
+    ports = [str(sock.getsockname()[1]) for sock in socks]
+    for sock in socks:
+        sock.close()
+    return ports
+
+
+def _port_flags() -> list[str]:
+    api, ui, pipe = _free_ports(3)  # 기본 포트(18000·8501·8502)는 이 머신의 다른 서비스가 쓰고 있을 수 있다
+    return ["--api-port", api, "--ui-port", ui, "--pipe-port", pipe]
+
+
+def _stop_fake_server(target: Path) -> None:
+    pid = target / "server.pid"
+    if pid.is_file():
+        subprocess.run(["kill", pid.read_text(encoding="utf-8").strip()], check=False)
+
+
+def _report(tool: Path) -> tuple[Path, str]:
+    files = sorted(tool.parent.glob("watercast_patch_report_*.txt"))
+    assert len(files) == 1, files
+    return files[0], files[0].read_text(encoding="utf-8")
+
+
+def test_patch_tool_installs_from_the_packed_full_package_when_nothing_is_installed(tmp_path: Path) -> None:
+    """전체 패키지가 tar.gz 그대로 있고 설치본이 없으면, 옵션(--install·--package) 없이도 풀어서 패치를 넣은 채 설치한다."""
+    tool = _patch_kit(tmp_path)
+    tar = _fake_full_package(tmp_path / "srv" / "from usb")
+    sha = subprocess.run(["sha256sum", str(tar)], capture_output=True, text=True, check=True).stdout.split()[0]
+    # tar.gz 만 옮겨 둔 서버(.sha256 없음) — 패치 묶음이 아는 크기·체크섬으로 온전한지 본다
+    (tool.parent / "known_packages.txt").write_text(f"{sha}  {tar.stat().st_size}  {tar.name}\n", encoding="utf-8")
+    target = tar.parent / _PKG_NAME
+    flags = _port_flags()
+    try:
+        run = _run_patch_tool(tmp_path, tool, {}, *flags)
+        out = run.stdout + run.stderr
+        assert run.returncode == 0, out
+        for key in ("전체 패키지로 처음 설치합니다", "크기 맞음", "전체 패키지 체크섬 일치", "패치 묶음을 app/ 에 넣음", "처음 설치 완료", "끝: 성공"):
+            assert key in out, key
+        env = (target / ".env").read_text(encoding="utf-8")
+        assert f"WATERCAST_API_PORT={flags[1]}\n" in env and "KMA_API_KEY=supersecret123\n" in env  # 패키지의 .env.example 에서 만든다
+        assert '"20261207153840"' in (target / "app" / "current" / "VERSION.json").read_text(encoding="utf-8")
+        assert not (tar.parent / f".{_PKG_NAME}.extracting").exists()
+        report, text = _report(tool)
+        assert out.rstrip().endswith(f"기록: {report}")
+        for key in ("결과       : 성공", "1. 화면에 찍힌 내용 전부", "3. docker", f"설치 폴더 {target}", "가짜 설치: watercast-app-0.2.0-20261207153840.tar.gz 적재"):
+            assert key in text, key
+        assert "KMA_API_KEY=<값 있음" in text and "supersecret123" not in text  # 키 값은 보낼 파일에 적지 않는다
+        assert "\x1b[" not in text  # 색 코드 없이 읽을 수 있게
+    finally:
+        _stop_fake_server(target)
+
+
+def test_patch_tool_leaves_one_file_to_send_back_when_the_install_fails(tmp_path: Path) -> None:
+    """안 되면 화면 내용·설치 기록·서버 상태가 든 파일 하나를 남기고, 마지막 줄에 그 파일을 알려 준다."""
+    tool = _patch_kit(tmp_path)
+    tar = _fake_full_package(tmp_path / "srv", fail=True)
+    run = _run_patch_tool(tmp_path, tool, {}, *_port_flags())
+    out = run.stdout + run.stderr
+    assert run.returncode == 1, out
+    report, text = _report(tool)
+    assert "끝: 실패(종료 코드 1)" in out and "마지막 오류: 설치 실패(install.sh 종료 코드 5)" in out
+    assert "보낼 파일" in out.rstrip().splitlines()[-1] and str(report) in out.rstrip().splitlines()[-1]
+    for key in ("결과       : 실패(종료 코드 1)", "마지막 오류: 설치 실패(install.sh 종료 코드 5)", "4/7 런타임 이미지 적재 실패(가짜)", "logs/install_20261210_000000.log (끝 250줄)"):
+        assert key in text, key
+    assert "supersecret123" not in text and (tar.parent / _PKG_NAME / ".env").is_file()
+
+
+@pytest.mark.parametrize(
+    "case, text",
+    [
+        ("cut", "끝까지 옮겨지지 않았습니다"),  # 23 GB 를 옮기다 끊긴 파일 — 크기만 보고 바로 안다
+        ("damaged", "전체 패키지가 깨졌습니다"),
+        ("port_taken", "이름·포트가 이미 쓰이고 있어 멈췄습니다"),
+    ],
+)
+def test_patch_tool_stops_before_unpacking_when_the_package_or_ports_are_not_usable(tmp_path: Path, case: str, text: str) -> None:
+    tool = _patch_kit(tmp_path)
+    tar = _fake_full_package(tmp_path / "srv")
+    sha = subprocess.run(["sha256sum", str(tar)], capture_output=True, text=True, check=True).stdout.split()[0]
+    size = tar.stat().st_size
+    flags = _port_flags()
+    busy = socket.socket()
+    try:
+        if case == "cut":
+            (tool.parent / "known_packages.txt").write_text(f"{sha}  {size + 4096}  {tar.name}\n", encoding="utf-8")
+        elif case == "damaged":
+            (tool.parent / "known_packages.txt").write_text(f"{'0' * 64}  {size}  {tar.name}\n", encoding="utf-8")
+        else:
+            busy.bind(("127.0.0.1", int(flags[1])))
+            busy.listen(1)
+        run = _run_patch_tool(tmp_path, tool, {}, *flags)
+    finally:
+        busy.close()
+    out = run.stdout + run.stderr
+    assert run.returncode == (2 if case == "port_taken" else 3) and text in out, out
+    assert not (tar.parent / _PKG_NAME).exists()  # 풀기 전에 멈춘다
+    if case == "port_taken":  # 비어 있는 포트로 다시 실행할 한 줄을 그대로 찍어 준다
+        line = next(ln for ln in out.splitlines() if "--name watercast --api-port" in ln)
+        assert f"--api-port {flags[1]} " not in line and f"--ui-port {flags[3]} --pipe-port {flags[5]}" in line
+    _, report = _report(tool)
+    assert text in report  # 멈춘 이유가 보낼 파일에도 있다
+
+
+def test_patch_tool_never_suggests_the_same_port_twice(tmp_path: Path) -> None:
+    """쓰이고 있는 포트 바로 다음 번호가 다른 화면의 포트여도, 찍어 주는 한 줄의 세 포트는 서로 다르다(같으면 기동이 실패한다)."""
+    tool = _patch_kit(tmp_path)
+    _fake_full_package(tmp_path / "srv")
+    busy, nxt = socket.socket(), socket.socket()
+    try:
+        for base in range(41000, 41400, 7):  # 연달아 비어 있는 번호 둘을 찾는다
+            try:
+                busy.bind(("127.0.0.1", base))
+                nxt.bind(("127.0.0.1", base + 1))
+                break
+            except OSError:
+                busy.close(); nxt.close()
+                busy, nxt = socket.socket(), socket.socket()
+        else:
+            pytest.skip("연달아 비어 있는 포트를 찾지 못함")
+        nxt.close()
+        busy.listen(1)
+        other = _free_ports(1)[0]
+        run = _run_patch_tool(tmp_path, tool, {}, "--api-port", str(other), "--ui-port", str(base), "--pipe-port", str(base + 1))
+    finally:
+        busy.close(); nxt.close()
+    out = run.stdout + run.stderr
+    assert run.returncode == 2, out
+    line = next(ln for ln in out.splitlines() if "--name watercast --api-port" in ln)
+    ports = [line.split()[line.split().index(k) + 1] for k in ("--api-port", "--ui-port", "--pipe-port")]
+    assert len(set(ports)) == 3 and ports[0] == str(other) and ports[2] == str(base + 1) and ports[1] != str(base), line
+
+
+def test_patch_tool_finds_the_package_next_to_the_patch_file_and_picks_a_writable_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """전체 패키지가 받은 파일 옆에만 있어도 찾고, 그 폴더에 쓸 수 없으면 받은 파일 옆에 풀어 설치한다(사람에게 묻지 않는다)."""
+    if os.geteuid() == 0:
+        pytest.skip("root 는 읽기 전용 폴더에도 쓸 수 있다")
+    tool = _patch_kit(tmp_path)
+    recv, locked = tmp_path / "recv", tmp_path / "srv" / "locked"
+    recv.mkdir()
+    tar = _fake_full_package(locked)
+    monkeypatch.setenv("WATERCAST_PATCH_HOME", str(recv))
+    locked.chmod(0o555)
+    try:
+        run = _run_patch_tool(tmp_path, tool, {}, *_port_flags())
+    finally:
+        locked.chmod(0o755)
+        _stop_fake_server(recv / _PKG_NAME)
+    out = run.stdout + run.stderr
+    assert run.returncode == 0, out
+    assert f"에는 이 계정으로 쓸 수 없어 {recv} 에 풉니다" in out and (recv / _PKG_NAME / "app" / "current" / "VERSION.json").is_file()
+    assert not (locked / _PKG_NAME).exists() and len(list(recv.glob("watercast_patch_report_*.txt"))) == 1  # 보낼 파일도 받은 파일 옆에
+
+    # 찾는 범위 밖이어도 받은 파일 옆에 있는 전체 패키지는 본다(NAS 처럼 폴더 찾기가 건너뛰는 곳에 둔 경우)
+    recv2 = tmp_path / "recv2"
+    recv2.mkdir()
+    tar.rename(recv2 / tar.name)
+    monkeypatch.setenv("WATERCAST_PATCH_HOME", str(recv2))
+    run = _run_patch_tool(tmp_path, tool, {}, "--check", *_port_flags())
+    assert run.returncode == 0 and f"쓸 전체 패키지: {recv2 / tar.name}" in run.stdout, run.stdout + run.stderr
+
+
+def test_patch_tool_prints_the_sudo_line_when_this_account_cannot_use_docker(tmp_path: Path) -> None:
+    tool = _patch_kit(tmp_path)
+    (tmp_path / "stub").mkdir()
+    (tmp_path / "stub" / "info_error").write_text("permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock\n", encoding="utf-8")
+    run = _run_patch_tool(tmp_path, tool, {}, "--name", "wc2")
+    out = run.stdout + run.stderr
+    assert run.returncode == 3 and f"sudo {tool} --search-root {tmp_path / 'srv'} --name wc2" in out, out
+    assert "docker: permission denied" in out and "보낼 파일" in out.rstrip().splitlines()[-1]
+    assert "그룹 " in _report(tool)[1]  # 어느 계정·그룹으로 돌렸는지 보낼 파일에 있다
+
+
+def test_patch_tool_check_previews_the_first_install_without_touching_anything(tmp_path: Path) -> None:
+    tool = _patch_kit(tmp_path)
+    tar = _fake_full_package(tmp_path / "srv")
+    run = _run_patch_tool(tmp_path, tool, {}, "--check", *_port_flags())
+    out = run.stdout + run.stderr
+    assert run.returncode == 0 and "실행하면 전체 패키지로 처음 설치합니다" in out and f"쓸 전체 패키지: {tar}" in out, out
+    assert "모두 비어 있음" in out and not (tar.parent / _PKG_NAME).exists()
+    assert "보기만 했습니다(바꾼 것 없음)" in _report(tool)[1]
+
+
 def test_patch_kit_builder_ships_tool_bundle_and_scripts_but_no_settings() -> None:
     build = (ROOT / "scripts/package/build_release.sh").read_text(encoding="utf-8")
     kit = build[build.index('if [ "$PATCH_KIT" = "1" ]; then') : build.index('if [ "$APP_ONLY" = "1" ]; then')]
@@ -324,6 +553,7 @@ def test_patch_kit_builder_ships_tool_bundle_and_scripts_but_no_settings() -> No
     for key in ("bash watercast-patch-<버전>-<빌드>.run", ".run --check", "--install", "--dir <폴더>", "--all", "되돌", "`.env`", "watercast-patch-<버전>-<빌드>.tar.gz"):
         assert key in guide, key
     assert "make_patch_run.sh" in kit  # 받는 쪽이 한 줄로 실행하는 .run 도 같이 만든다
+    assert "known_packages.txt" in kit and "known_packages.txt" in tool  # tar.gz 만 옮겨져 있어도 온전한지 확인한다
 
 
 _KIT_NAME = "watercast-patch-0.2.0-20261207153840"
@@ -333,7 +563,7 @@ def _patch_run_file(tmp_path: Path) -> Path:
     """가짜 도구 하나만 든 묶음을 .run 으로 감싼다 — 감싸는 쪽(make_patch_run.sh + 머리)만 본다."""
     stage = tmp_path / "runstage" / _KIT_NAME
     stage.mkdir(parents=True)
-    (stage / "watercast_patch.sh").write_text('#!/usr/bin/env bash\necho "RAN $* | CMD=$WATERCAST_PATCH_CMD"\nexit 7\n', encoding="utf-8")
+    (stage / "watercast_patch.sh").write_text('#!/usr/bin/env bash\necho "RAN $* | CMD=$WATERCAST_PATCH_CMD | HOME=$WATERCAST_PATCH_HOME"\nexit 7\n', encoding="utf-8")
     (stage / "watercast_patch.sh").chmod(0o755)
     kit_tar = tmp_path / f"{_KIT_NAME}.tar.gz"
     subprocess.run(["tar", "-C", str(stage.parent), "-czf", str(kit_tar), _KIT_NAME], check=True)
@@ -349,7 +579,8 @@ def test_patch_run_file_checks_itself_unpacks_next_to_itself_and_runs_the_tool(t
     r = subprocess.run([shell, str(run), "--check", "--dir", "a b"], capture_output=True, text=True, cwd=tmp_path)
     assert r.returncode == 7, r.stdout + r.stderr  # 도구의 종료 코드를 그대로 낸다
     assert "RAN --check --dir a b |" in r.stdout  # 옵션은 그대로 넘어간다
-    assert f"CMD=bash {run}" in r.stdout  # 도구가 다음 명령을 안내할 때 이 파일 이름으로 찍는다
+    assert f"CMD=bash {run} |" in r.stdout  # 도구가 다음 명령을 안내할 때 이 파일 이름으로 찍는다
+    assert f"HOME={run.parent}\n" in r.stdout  # 보낼 파일(진단 묶음)은 받은 파일 옆에 남긴다
     assert (run.parent / _KIT_NAME / "watercast_patch.sh").is_file()
 
 
@@ -363,5 +594,7 @@ def test_patch_run_file_refuses_a_damaged_file_without_unpacking(tmp_path: Path,
         data[-20] ^= 0xFF  # 옮기는 중에 한 바이트가 바뀐 파일
     run.write_bytes(bytes(data))
     r = subprocess.run(["bash", str(run)], capture_output=True, text=True, cwd=tmp_path)
-    assert r.returncode == 3 and "깨졌습니다" in r.stderr and "RAN" not in r.stdout
+    # 덜 온 것과 내용이 바뀐 것을 나눠서 알려 준다(다 옮겨지길 기다릴지, 다시 받을지가 다르다)
+    want = "끝까지 옮겨지지 않았습니다 — 뒤쪽 10 바이트가 없습니다" if damage == "cut" else "패치 파일이 깨졌습니다"
+    assert r.returncode == 3 and want in r.stderr and "RAN" not in r.stdout, r.stderr
     assert not (run.parent / _KIT_NAME).exists()

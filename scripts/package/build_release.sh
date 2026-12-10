@@ -83,6 +83,13 @@ if [ "$PATCH_KIT" = "1" ]; then
   cp packaging/README_설치.md packaging/배포_실행순서.md packaging/패키지_안내.md packaging/현장_배포_절차.md packaging/자료_갱신_안내.md packaging/패치_적용_안내.md "dist/$kit/pkg/"
   cp docs/liaison/연계정리_이노뎁_2세부_작성본.md "dist/$kit/pkg/연계정리_이노뎁_2세부.md"
   cp docs/liaison/3세부_연동_API_안내_2026-12-04.md "dist/$kit/pkg/연동_API_안내.md"
+  # 전체 패키지의 체크섬·크기 — 받는 쪽에 tar.gz 만 옮겨져 있어도(.sha256 없이) 도구가 끝까지 옮겨졌는지·깨지지 않았는지 확인한다
+  : > "dist/$kit/known_packages.txt"
+  for s in dist/watercast-"${VER}"-[0-9]*.tar.gz.sha256; do
+    [ -f "$s" ] || continue
+    t="${s%.sha256}"; case "$t" in *-lite.tar.gz) continue ;; esac
+    printf '%s  %s  %s\n' "$(cut -d' ' -f1 "$s")" "$( [ -f "$t" ] && stat -c %s "$t" || echo - )" "$(basename "$t")" >> "dist/$kit/known_packages.txt"
+  done
   chmod +x "dist/$kit"/*.sh "dist/$kit/pkg"/*.sh
   tar -C dist -czf "dist/$kit.tar.gz" "$kit"
   (cd dist && sha256sum "$kit.tar.gz" > "$kit.tar.gz.sha256")

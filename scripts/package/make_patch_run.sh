@@ -8,6 +8,7 @@ hdr="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/patch_run_header.sh"
 kit="$(basename "$kit_tar" .tar.gz)"
 skip=$(( $(wc -l < "$hdr") + 1 ))
 sum=$(sha256sum "$kit_tar" | cut -d' ' -f1)
-sed "s|@KIT@|$kit|g; s|@SUM@|$sum|g; s|@SKIP@|$skip|g" "$hdr" > "$out"
+size=$(stat -c %s "$kit_tar")
+sed "s|@KIT@|$kit|g; s|@SUM@|$sum|g; s|@SKIP@|$skip|g; s|@SIZE@|$size|g" "$hdr" > "$out"
 cat "$kit_tar" >> "$out"
 chmod +x "$out"
