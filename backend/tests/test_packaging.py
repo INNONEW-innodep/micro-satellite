@@ -321,5 +321,47 @@ def test_patch_kit_builder_ships_tool_bundle_and_scripts_but_no_settings() -> No
         assert key in tool, key
     assert "KMA_API_KEY" in tool and 'echo "$v"' not in tool  # 키는 값이 아니라 이름만 다룬다
     guide = (PKG / "패치_적용_안내.md").read_text(encoding="utf-8")
-    for key in ("./watercast_patch.sh --check", "--install", "--dir <폴더>", "--all", "되돌", "`.env`", "watercast-patch-<버전>-<빌드>.tar.gz"):
+    for key in ("bash watercast-patch-<버전>-<빌드>.run", ".run --check", "--install", "--dir <폴더>", "--all", "되돌", "`.env`", "watercast-patch-<버전>-<빌드>.tar.gz"):
         assert key in guide, key
+    assert "make_patch_run.sh" in kit  # 받는 쪽이 한 줄로 실행하는 .run 도 같이 만든다
+
+
+_KIT_NAME = "watercast-patch-0.2.0-20261207153840"
+
+
+def _patch_run_file(tmp_path: Path) -> Path:
+    """가짜 도구 하나만 든 묶음을 .run 으로 감싼다 — 감싸는 쪽(make_patch_run.sh + 머리)만 본다."""
+    stage = tmp_path / "runstage" / _KIT_NAME
+    stage.mkdir(parents=True)
+    (stage / "watercast_patch.sh").write_text('#!/usr/bin/env bash\necho "RAN $* | CMD=$WATERCAST_PATCH_CMD"\nexit 7\n', encoding="utf-8")
+    (stage / "watercast_patch.sh").chmod(0o755)
+    kit_tar = tmp_path / f"{_KIT_NAME}.tar.gz"
+    subprocess.run(["tar", "-C", str(stage.parent), "-czf", str(kit_tar), _KIT_NAME], check=True)
+    out = tmp_path / "received" / f"{_KIT_NAME}.run"
+    out.parent.mkdir()
+    subprocess.run([str(ROOT / "scripts/package/make_patch_run.sh"), str(kit_tar), str(out)], check=True)
+    return out
+
+
+@pytest.mark.parametrize("shell", ["bash", "sh"])
+def test_patch_run_file_checks_itself_unpacks_next_to_itself_and_runs_the_tool(tmp_path: Path, shell: str) -> None:
+    run = _patch_run_file(tmp_path)
+    r = subprocess.run([shell, str(run), "--check", "--dir", "a b"], capture_output=True, text=True, cwd=tmp_path)
+    assert r.returncode == 7, r.stdout + r.stderr  # 도구의 종료 코드를 그대로 낸다
+    assert "RAN --check --dir a b |" in r.stdout  # 옵션은 그대로 넘어간다
+    assert f"CMD=bash {run}" in r.stdout  # 도구가 다음 명령을 안내할 때 이 파일 이름으로 찍는다
+    assert (run.parent / _KIT_NAME / "watercast_patch.sh").is_file()
+
+
+@pytest.mark.parametrize("damage", ["cut", "flipped"])
+def test_patch_run_file_refuses_a_damaged_file_without_unpacking(tmp_path: Path, damage: str) -> None:
+    run = _patch_run_file(tmp_path)
+    data = bytearray(run.read_bytes())
+    if damage == "cut":
+        data = data[:-10]  # 끝까지 받지 못한 파일
+    else:
+        data[-20] ^= 0xFF  # 옮기는 중에 한 바이트가 바뀐 파일
+    run.write_bytes(bytes(data))
+    r = subprocess.run(["bash", str(run)], capture_output=True, text=True, cwd=tmp_path)
+    assert r.returncode == 3 and "깨졌습니다" in r.stderr and "RAN" not in r.stdout
+    assert not (run.parent / _KIT_NAME).exists()

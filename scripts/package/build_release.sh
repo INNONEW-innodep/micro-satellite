@@ -11,6 +11,7 @@
 #   scripts/package/build_release.sh                 전체 패키지 (약 40 GB, 수십 분)  → dist/watercast-<ver>-<yyyymmdd>.tar.gz
 #   scripts/package/build_release.sh --app-only      앱 묶음만 dist/ 에 (코드 교체 배포용, 수 초)
 #   scripts/package/build_release.sh --patch-kit     패치 묶음(dist/ 의 가장 새 앱 묶음 + 자동 적용 도구 watercast_patch.sh + 스크립트·문서 새 판, 약 86 MB)
+#                                                    → dist/watercast-patch-<버전>-<빌드>.run (파일 하나, `bash <파일>.run` 한 줄로 적용) 과 같은 내용의 .tar.gz
 #   scripts/package/build_release.sh --lite          탐지 엔진·입력 영상을 뺀 작은 묶음(0.5 GB) — 화면·예측 시연 전용, 새 영상 탐지는 안 됨
 #   scripts/package/build_release.sh --no-build      런타임 이미지를 다시 빌드하지 않고 기존 태그 사용
 set -euo pipefail
@@ -85,7 +86,9 @@ if [ "$PATCH_KIT" = "1" ]; then
   chmod +x "dist/$kit"/*.sh "dist/$kit/pkg"/*.sh
   tar -C dist -czf "dist/$kit.tar.gz" "$kit"
   (cd dist && sha256sum "$kit.tar.gz" > "$kit.tar.gz.sha256")
-  log "완료 → dist/$kit.tar.gz ($(du -h "dist/$kit.tar.gz" | cut -f1)) — 서버에서: tar -xzf $kit.tar.gz && cd $kit && ./watercast_patch.sh --check"
+  # 파일 하나로 실행되는 판: 받는 쪽은 체크섬·풀기 없이 `bash <파일>.run` 한 줄(파일이 스스로 확인하고 푼다)
+  scripts/package/make_patch_run.sh "dist/$kit.tar.gz" "dist/$kit.run"
+  log "완료 → dist/$kit.run ($(du -h "dist/$kit.run" | cut -f1)) — 서버에서: bash $kit.run   (풀어서 쓰는 판은 dist/$kit.tar.gz)"
   exit 0
 fi
 

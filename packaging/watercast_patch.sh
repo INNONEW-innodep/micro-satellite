@@ -47,6 +47,7 @@ while [ $# -gt 0 ]; do
   esac; shift
 done
 
+CMD="${WATERCAST_PATCH_CMD:-$0}"   # 안내 문구에 찍을 실행 명령(.run 한 파일로 실행했으면 그 명령)
 LOGF="$SELF/watercast_patch_$TS.log"
 ( : > "$LOGF" ) 2>/dev/null || LOGF="${TMPDIR:-/tmp}/watercast_patch_$TS.log"
 exec > >(tee -a "$LOGF") 2>&1
@@ -594,11 +595,11 @@ fi
 
 if [ "$MODE" = "check" ]; then
   log "2) 여기까지만 봅니다(--check, 바꾼 것 없음)"
-  if [ ${#RUNNING[@]} -eq 1 ]; then echo "      적용: $0"
-  elif [ ${#RUNNING[@]} -gt 1 ]; then echo "      적용: $0 --all   또는   $0 --dir <위 폴더 가운데 하나>"
-  elif [ ${#STOPPED[@]} -gt 0 ]; then echo "      돌고 있는 설치본이 없습니다. 멈춰 있는 설치본에 적용하고 기동: $0 --dir <위 폴더>"
-  elif [ ${#UNPACKED[@]} -gt 0 ] || [ ${#TARS[@]} -gt 0 ]; then echo "      처음 설치(이 패치를 넣은 채): $0 --install"
-  else echo "      전체 패키지(watercast-0.2.0-YYYYMMDD.tar.gz)를 이 서버에 올린 뒤: $0 --install --package <그 파일>"; fi
+  if [ ${#RUNNING[@]} -eq 1 ]; then echo "      적용: $CMD"
+  elif [ ${#RUNNING[@]} -gt 1 ]; then echo "      적용: $CMD --all   또는   $CMD --dir <위 폴더 가운데 하나>"
+  elif [ ${#STOPPED[@]} -gt 0 ]; then echo "      돌고 있는 설치본이 없습니다. 멈춰 있는 설치본에 적용하고 기동: $CMD --dir <위 폴더>"
+  elif [ ${#UNPACKED[@]} -gt 0 ] || [ ${#TARS[@]} -gt 0 ]; then echo "      처음 설치(이 패치를 넣은 채): $CMD --install"
+  else echo "      전체 패키지(watercast-0.2.0-YYYYMMDD.tar.gz)를 이 서버에 올린 뒤: $CMD --install --package <그 파일>"; fi
   exit 0
 fi
 
@@ -615,9 +616,9 @@ elif [ ${#RUNNING[@]} -gt 1 ]; then
   [ "$ALL" = "1" ] || die 2 "돌고 있는 설치본이 여러 개입니다 — 전부면 --all, 하나면 --dir <폴더> 를 붙여 다시 실행하세요"
   TARGETS=("${RUNNING[@]}")
 elif [ ${#STOPPED[@]} -gt 0 ]; then
-  die 2 "돌고 있는 설치본이 없습니다. 멈춰 있는 설치본에 적용하고 기동하려면: $0 --dir <위 폴더>"
+  die 2 "돌고 있는 설치본이 없습니다. 멈춰 있는 설치본에 적용하고 기동하려면: $CMD --dir <위 폴더>"
 else
-  if [ ${#UNPACKED[@]} -gt 0 ] || [ ${#TARS[@]} -gt 0 ]; then die 2 "설치본이 없습니다. 위 전체 패키지로 처음 설치하려면(이 패치를 넣은 채): $0 --install"
+  if [ ${#UNPACKED[@]} -gt 0 ] || [ ${#TARS[@]} -gt 0 ]; then die 2 "설치본이 없습니다. 위 전체 패키지로 처음 설치하려면(이 패치를 넣은 채): $CMD --install"
   else die 2 "설치본도 전체 패키지도 찾지 못했습니다. 설치 폴더를 알면 --dir <폴더>, 처음 설치면 --install --package <watercast-0.2.0-YYYYMMDD.tar.gz>"; fi
 fi
 
