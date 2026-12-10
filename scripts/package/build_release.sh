@@ -10,6 +10,7 @@
 #
 #   scripts/package/build_release.sh                 전체 패키지 (약 40 GB, 수십 분)  → dist/watercast-<ver>-<yyyymmdd>.tar.gz
 #   scripts/package/build_release.sh --app-only      앱 묶음만 dist/ 에 (코드 교체 배포용, 수 초)
+#   scripts/package/build_release.sh --patch-kit     패치 묶음(dist/ 의 가장 새 앱 묶음 + 자동 적용 도구 watercast_patch.sh + 스크립트·문서 새 판, 약 86 MB)
 #   scripts/package/build_release.sh --lite          탐지 엔진·입력 영상을 뺀 작은 묶음(0.5 GB) — 화면·예측 시연 전용, 새 영상 탐지는 안 됨
 #   scripts/package/build_release.sh --no-build      런타임 이미지를 다시 빌드하지 않고 기존 태그 사용
 set -euo pipefail
@@ -21,8 +22,8 @@ NAME="watercast-${VER}-${STAMP}"
 OUT="dist/${NAME}"  # --lite 는 아래에서 이름을 바꾼다
 IMAGE="watercast-runtime:${VER}"
 GIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
-WITH_WBMS=1; BUILD=1; APP_ONLY=0
-for arg in "$@"; do case "$arg" in --lite) WITH_WBMS=0;; --with-wbms) WITH_WBMS=1;; --no-build) BUILD=0;; --app-only) APP_ONLY=1;; *) echo "알 수 없는 인자 $arg" >&2; exit 2;; esac; done
+WITH_WBMS=1; BUILD=1; APP_ONLY=0; PATCH_KIT=0
+for arg in "$@"; do case "$arg" in --lite) WITH_WBMS=0;; --with-wbms) WITH_WBMS=1;; --no-build) BUILD=0;; --app-only) APP_ONLY=1;; --patch-kit) PATCH_KIT=1;; *) echo "알 수 없는 인자 $arg" >&2; exit 2;; esac; done
 log() { printf '\033[1;34m[build]\033[0m %s\n' "$*"; }
 
 # ── 앱 묶음 ────────────────────────────────────────────────────────────────
@@ -63,6 +64,30 @@ PY
   rm -rf "$stage"
   log "    앱 묶음 → $dest/$bundle.tar.gz ($(du -h "$dest/$bundle.tar.gz" | cut -f1), build $BUILD_ID, git $GIT)"
 }
+
+# ── 패치 묶음 ──────────────────────────────────────────────────────────────
+# 이미 설치된 서버용: 앱 묶음 + 자동 적용 도구 + 설치 폴더에 놓이는 스크립트·문서의 새 판. 설치 위치를 몰라도 도구가 찾아 올린다.
+# 앱 묶음은 새로 만들지 않는다 — dist/ 에서 번호가 가장 높은 것을 그대로 넣는다(코드가 바뀌었으면 먼저 --app-only).
+if [ "$PATCH_KIT" = "1" ]; then
+  bundle=$(ls dist/watercast-app-"${VER}"-*.tar.gz 2>/dev/null | sort | tail -1)
+  [ -n "$bundle" ] && [ -f "$bundle.sha256" ] || { echo "dist/ 에 앱 묶음(+.sha256)이 없습니다 — 먼저 --app-only" >&2; exit 1; }
+  kit="watercast-patch-$(basename "$bundle" .tar.gz | sed 's/^watercast-app-//')"
+  log "패치 묶음 $kit (앱 묶음 $(basename "$bundle"))"
+  rm -rf "dist/$kit"; mkdir -p "dist/$kit/pkg"
+  cp packaging/watercast_patch.sh "$bundle" "$bundle.sha256" "dist/$kit/"
+  sed "s|watercast-patch-<버전>-<빌드>|$kit|g; s|watercast-app-<버전>-<빌드>|$(basename "$bundle" .tar.gz)|g; s|<빌드>|${kit##*-}|g" packaging/패치_적용_안내.md > "dist/$kit/패치_적용_안내.md"
+  # 설치 폴더에 놓이는 것 가운데 설정이 아닌 것만 — .env·docker-compose.yml 은 설치본 것을 그대로 둔다
+  cp packaging/*.sh "dist/$kit/pkg/"
+  sed -i "s|watercast-runtime:0.2.0|$IMAGE|g" "dist/$kit/pkg/common.sh"
+  cp packaging/README_설치.md packaging/배포_실행순서.md packaging/패키지_안내.md packaging/현장_배포_절차.md packaging/자료_갱신_안내.md packaging/패치_적용_안내.md "dist/$kit/pkg/"
+  cp docs/liaison/연계정리_이노뎁_2세부_작성본.md "dist/$kit/pkg/연계정리_이노뎁_2세부.md"
+  cp docs/liaison/3세부_연동_API_안내_2026-12-04.md "dist/$kit/pkg/연동_API_안내.md"
+  chmod +x "dist/$kit"/*.sh "dist/$kit/pkg"/*.sh
+  tar -C dist -czf "dist/$kit.tar.gz" "$kit"
+  (cd dist && sha256sum "$kit.tar.gz" > "$kit.tar.gz.sha256")
+  log "완료 → dist/$kit.tar.gz ($(du -h "dist/$kit.tar.gz" | cut -f1)) — 서버에서: tar -xzf $kit.tar.gz && cd $kit && ./watercast_patch.sh --check"
+  exit 0
+fi
 
 if [ "$APP_ONLY" = "1" ]; then
   log "앱 묶음만 빌드 (코드 교체 배포용)"
@@ -123,6 +148,7 @@ cp packaging/배포_실행순서.md "$OUT/배포_실행순서.md"
 cp packaging/패키지_안내.md "$OUT/패키지_안내.md"
 cp packaging/현장_배포_절차.md "$OUT/현장_배포_절차.md"
 cp packaging/자료_갱신_안내.md "$OUT/자료_갱신_안내.md"
+cp packaging/패치_적용_안내.md "$OUT/패치_적용_안내.md"
 cp docs/liaison/연계정리_이노뎁_2세부_작성본.md "$OUT/연계정리_이노뎁_2세부.md"
 cp docs/liaison/3세부_연동_API_안내_2026-12-04.md "$OUT/연동_API_안내.md"   # 다른 모듈이 수위·수체 예측을 가져갈 때 쓰는 API 명세
 chmod +x "$OUT"/*.sh
