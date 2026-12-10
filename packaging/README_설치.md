@@ -76,7 +76,7 @@ cd watercast-<버전>-<날짜>
 | `./gpu_check.sh [--quick]` | **GPU 점검** — 호스트 드라이버 → nvidia-container-toolkit → 탐지 이미지 안 GPU → TensorFlow 인식 → 합성곱 실험 순으로 보고 `WBMS_GPU` 권장값을 낸다(새 세대 GPU 대비). 로그 `logs/gpu_check_*.log` |
 | `./postcheck.sh [--quick]` | **배포 후 확인** — 환경·설정·컨테이너·API·스모크·자료 최신 상태를 점검하고 `logs/postcheck_<시각>.txt` 보고서. 실패 시 컨테이너 로그를 붙인다 |
 | `./update_app.sh app/<앱 묶음>.tar.gz` | **앱 바이너리 교체** — 이미지는 그대로, 코드만 교체 → 재기동 → 헬스 → 스모크. `--rollback` 으로 직전 build 복귀 |
-| `./watercast_patch.sh` (패치 묶음 `watercast-patch-…tar.gz` 안) | **패치 자동 적용** — 설치 폴더를 몰라도 이 서버의 설치본을 찾아 앱 묶음을 올리고 확인한다. 실패하면 스스로 되돌린다. `--check` 는 보기만, 설치본이 없으면 `--install` 로 처음 설치. `패치_적용_안내.md` |
+| `./watercast_patch.sh` (패치 파일 `watercast-patch-….run` 이 풀어서 실행, `bash watercast-patch-….run` 한 줄) | **패치 자동 적용** — 설치 폴더를 몰라도 이 서버의 설치본을 찾아 앱 묶음을 올리고 확인한다. 실패하면 스스로 되돌린다. `--check` 는 보기만, 설치본이 없으면 `--install` 로 처음 설치. `패치_적용_안내.md` |
 | `python3 app/current/scripts/refresh_feeds.py [--check] [--dry-run] [--print-cron]` | **자료 갱신** — 호스트에서 수위·기상 자료를 어제까지 받아 올리고 `level_forecast.json` 을 다시 만든다(4-2절). 매일 cron 으로 돌린다 |
 | `python3 app/current/scripts/add_gauge_station.py --region <지역> --code <WAMIS 코드> --id <지점 이름> [--dry-run]` | **수위 지점 추가** — 호스트에서 WAMIS 일 수위(2015-01-01~어제)를 받아 새 지점을 올리고 그 지점만 학습시킨다. 다른 지점은 그대로. 설명은 `자료_갱신_안내.md` 10절(금강1교) |
 | `./uninstall.sh [--images] [--wbms-image] [--data]` | 제거. `--wbms-image` 는 탐지 엔진 11 GB 이미지(다른 작업과 공유될 수 있어 따로 지정). `--data` 는 잡 상태·규약 산출물·사용자 지역을 지운다 |
