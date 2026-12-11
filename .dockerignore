@@ -36,8 +36,8 @@ docs/presentation/screens
 
 # 내부 운영 문서·패키징 소스·개발용 파일은 배포 이미지에 넣지 않는다 (코드가 읽지 않음)
 DEPLOY.md
-docs
+/docs
 packaging
 requirements-dev.txt
 backend/requirements-dev.txt
-run.sh
+/run.sh

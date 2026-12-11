@@ -29,6 +29,8 @@ log() { printf '\033[1;34m[build]\033[0m %s\n' "$*"; }
 
 # ── 앱 묶음 ────────────────────────────────────────────────────────────────
 # .dockerignore 의 제외 규칙을 그대로 써서 예전 이미지에 들어가던 것과 같은 파일 집합을 담는다.
+# 주의: 슬래시 없는 이름(예: .env, node_modules)은 여기서는 깊이에 상관없이 빠진다(이미지 빌드는 최상위만 뺀다).
+#       최상위 것만 빼야 하면 .dockerignore 에 /docs 처럼 앞에 슬래시를 붙인다 — 안 붙이면 2_time_series_prediction/docs 같은 것도 같이 빠진다.
 build_app_bundle() { # build_app_bundle <출력 디렉터리>
   local dest="$1" bundle="watercast-app-${VER}-${BUILD_ID}" stage
   stage=$(mktemp -d "${TMPDIR:-/tmp}/wc_app.XXXXXX")
@@ -59,6 +61,9 @@ json.dump({"version": ver, "build": build, "git": git, "runtime_image": image,
 PY
   [ -f "$stage/$bundle/docker/entrypoint.sh" ] && [ -d "$stage/$bundle/backend/app" ] && [ -d "$stage/$bundle/regions" ] \
     || { echo "앱 묶음 내용이 비정상입니다(docker/entrypoint.sh·backend/app·regions 필요)" >&2; exit 1; }
+  # 업무 화면(ui_next)은 뜰 때 이 그림을 읽는다 — 없으면 화면 전체가 오류로 멈춘다
+  [ -f "$stage/$bundle/2_time_series_prediction/docs/examples/02_converted_images.png" ] \
+    || { echo "앱 묶음에 업무 화면이 읽는 그림(2_time_series_prediction/docs/examples)이 없습니다 — .dockerignore 의 제외 규칙을 확인하세요" >&2; exit 1; }
   mkdir -p "$dest"
   tar -C "$stage" -czf "$dest/$bundle.tar.gz" "$bundle"
   (cd "$dest" && sha256sum "$bundle.tar.gz" > "$bundle.tar.gz.sha256")
