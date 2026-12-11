@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 설치 확인 — 공개 API 를 실제로 불러 18가지를 검사한다. 하나라도 실패하면 종료 코드 1.
+# 설치 확인 — 공개 API 를 실제로 부르고 업무 화면을 한 번 그려 19가지를 검사한다. 하나라도 실패하면 종료 코드 1.
 # 3세부·통합 측이 받아 가는 기능(마스크 GeoTIFF 다운로드, 기간 필터, 규약 파일명, 로그 페이로드)이 들어 있다.
 . "$(dirname "$0")/common.sh"; load_env
 PASS=0; FAILS=()
@@ -52,8 +52,15 @@ check "15. 잘못된 입력 → 422 + error.message_ko(한국어)·X-Request-ID"
 check "16. 최근 오류 조회 /errors/recent 에 방금 422 가 보임" sh_all "curl -fsS '$API/api/v1/errors/recent?limit=5' | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d[\"n\"]>=1 and d[\"items\"][0][\"status\"]==422, d'"
 check "17. 시 단위 자료 현황 API (지점 목록 응답)" sh_all "curl -fsS '$API/api/v1/regions/nakdong_busan/gauge/hourly' | python3 -c 'import json,sys; d=json.load(sys.stdin); assert \"stations\" in d and d[\"max_horizon_hours\"]==48, d'"
 check "18. 간단 화면 /simple 응답 (단위 토글 포함)" bash -c "curl -fsS '$API/simple' | grep -q 'unitChips'"
+# 화면 포트는 화면이 깨져 있어도 200 을 준다 — 컨테이너 안에서 화면 스크립트를 한 번 실제로 돌려 오류가 없는지 본다
+n19="19. 업무 화면이 오류 없이 그려진다 (포트 응답만으로는 알 수 없다)"
+if out19=$(docker exec "$NAME" python -c "
+from streamlit.testing.v1 import AppTest
+at = AppTest.from_file('/app/ui_next/app.py', default_timeout=180).run()
+assert not at.exception, ' / '.join(str(e.value)[:300] for e in at.exception)" 2>&1); then PASS=$((PASS+1)); ok "$n19"
+else FAILS+=("$n19"); printf '\033[1;31m  ✘\033[0m %s\n' "$n19"; printf '%s\n' "$out19" | tail -n 2 | sed 's/^/      /'; fi
 
 echo
-if [ ${#FAILS[@]} -eq 0 ]; then ok "스모크 테스트 ${PASS}/18 통과"; else
+if [ ${#FAILS[@]} -eq 0 ]; then ok "스모크 테스트 ${PASS}/19 통과"; else
   printf '\033[1;31m실패 %d건:\033[0m\n' "${#FAILS[@]}"; printf '  - %s\n' "${FAILS[@]}"
   printf '  (자세히: ./status.sh, docker compose logs --tail 100 watercast)\n'; exit 1; fi

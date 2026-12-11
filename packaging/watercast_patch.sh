@@ -628,7 +628,7 @@ patch_one() { # patch_one <번호> — 0 적용됨·이미 적용됨, 1 실패(�
   else
     placed=0; [ -e "$root/app/$BUNDLE_NAME" ] || placed=1
     cp "$BUNDLE" "$root/app/$BUNDLE_NAME" && { [ ! -f "$BUNDLE.sha256" ] || cp "$BUNDLE.sha256" "$root/app/$BUNDLE_NAME.sha256"; } || { bad "앱 묶음을 app/ 에 복사하지 못했습니다"; restore_pkg_files "$root" "$bk"; return 3; }
-    log "적용: ./update_app.sh app/$BUNDLE_NAME  (적재 → 재기동 → 스모크 18개)"
+    log "적용: ./update_app.sh app/$BUNDLE_NAME  (적재 → 재기동 → 스모크 19개)"
     in_root "$root" ./update_app.sh "app/$BUNDLE_NAME"; rc=$?
     sv=$(served_build "$api")
     if [ "$rc" = "0" ] && [ "$sv" != "$NEW_BUILD" ]; then bad "적용 뒤 API 가 build $sv 로 답합니다(기대 $NEW_BUILD)"; rc=1; fi

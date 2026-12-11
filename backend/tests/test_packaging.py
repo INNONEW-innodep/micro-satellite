@@ -113,6 +113,44 @@ def test_dockerignore_keeps_dist_and_secrets_out_of_the_image() -> None:
         assert needed in ignore, f".dockerignore 에 {needed} 가 없다"
 
 
+def test_app_bundle_keeps_every_tracked_app_file(tmp_path: Path) -> None:
+    """앱 묶음 빌더(build_app_bundle)를 실제로 돌려, 화면·API 가 읽는 파일이 빠지지 않았는지 본다.
+
+    .dockerignore 의 슬래시 없는 이름은 묶음에서는 깊이에 상관없이 빠진다. `docs` 한 줄이
+    2_time_series_prediction/docs/examples 까지 빼서, 업무 화면(8501)이 포트는 200 을 주면서
+    뜨자마자 FileNotFoundError 로 멈춘 적이 있다(2026-12-11). 최상위만 뺄 것은 `/docs` 처럼 적는다.
+    """
+    app_dirs = ["ui_next", "pipeline_ui", "2_time_series_prediction", "regions", "backend/app", "weather_service", "scripts", "docker"]
+    listed = subprocess.run(["git", "ls-files", "-z", "--", *app_dirs], cwd=ROOT, capture_output=True)
+    if listed.returncode != 0 or not listed.stdout:
+        pytest.skip("git 저장소가 아니다(추적 파일 목록을 알 수 없다)")
+    tracked = {n for n in listed.stdout.decode("utf-8").split("\0") if n and (ROOT / n).is_file()}
+    builder = (ROOT / "scripts" / "package" / "build_release.sh").read_text(encoding="utf-8")
+    func = builder[builder.index("build_app_bundle() {") :]
+    func = func[: func.index("\n}\n") + 3]
+    script = "set -euo pipefail; VER=0.0.0; BUILD_ID=test; GIT=test; IMAGE=test; log() { :; }\n" + func + '\nbuild_app_bundle "$1"\n'
+    out = tmp_path / "out"
+    subprocess.run(["bash", "-c", script, "_", str(out)], cwd=ROOT, check=True, env={**os.environ, "TMPDIR": str(tmp_path)})
+    members = subprocess.run(["tar", "-tzf", str(out / "watercast-app-0.0.0-test.tar.gz")], check=True, capture_output=True, text=True).stdout.splitlines()
+    in_bundle = {m.split("/", 1)[1] for m in members if "/" in m and not m.endswith("/")}
+
+    assert "2_time_series_prediction/docs/examples/02_converted_images.png" in in_bundle, "업무 화면이 뜰 때 읽는 그림이 묶음에 없다"
+    allowed_out = ("pipeline_ui/screens/", "pipeline_ui/charts/")  # .dockerignore 가 일부러 빼는 것
+    missing = sorted(n for n in tracked - in_bundle if not n.startswith(allowed_out))
+    assert not missing, f"추적 중인 앱 파일이 묶음에서 빠졌다(.dockerignore 규칙 확인): {missing[:10]}"
+    # 최상위 문서·패키징 소스·설정은 여전히 빠져 있어야 한다
+    leaked = sorted(n for n in in_bundle if n.startswith(("docs/", "packaging/", "dist/", "backend/data/")) or n.rsplit("/", 1)[-1] in (".env", "DEPLOY.md"))
+    assert not leaked, f"묶음에 들어가면 안 되는 것이 들어갔다: {leaked[:10]}"
+
+
+def test_smoke_renders_the_work_screen_not_just_the_port() -> None:
+    """화면 포트는 화면이 깨져 있어도 200 을 준다 — 스모크는 화면 스크립트를 실제로 한 번 돌려 본다."""
+    smoke = (PKG / "smoke_test.sh").read_text(encoding="utf-8")
+    assert "AppTest.from_file('/app/ui_next/app.py'" in smoke and 'docker exec "$NAME" python' in smoke
+    assert "assert not at.exception" in smoke
+    assert "${PASS}/19 통과" in smoke and smoke.count("\ncheck ") == 18
+
+
 @pytest.mark.parametrize(
     "case, passes, text",
     [("clean", True, "체크섬 일치"), ("redetected", True, "탐지 산출 2개"), ("corrupt", False, "체크섬 불일치"), ("missing_output", False, "체크섬 불일치")],

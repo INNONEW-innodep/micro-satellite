@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 배포 후 확인 — 환경·설정·컨테이너·API·데이터 디렉터리·탐지 준비 상태·자료 최신 상태를 한 번에 점검하고 보고서를 남긴다.
 #
-#   ./postcheck.sh            전부 점검 (스모크 테스트 18개 포함), 보고서 logs/postcheck_<시각>.txt
+#   ./postcheck.sh            전부 점검 (스모크 테스트 19개 포함), 보고서 logs/postcheck_<시각>.txt
 #   ./postcheck.sh --quick    스모크 테스트 생략(환경·컨테이너·헬스만)
 #
 # 종료 코드: 필수 항목이 전부 통과하면 0, 하나라도 실패하면 1 (선택 항목 실패는 "!" 로만 표시).
@@ -86,7 +86,7 @@ req "간단 화면 /simple · 서비스 화면 /app · 문서 /docs" sh_all "for
 opt "컨테이너 로그에 5xx 서버 오류 없음 (마지막 500줄)" sh_all "n=\$(docker logs --tail 500 '$NAME' 2>&1 | grep -c 'ERROR watercast.api' || true); echo \"서버 오류 \$n 건\"; [ \"\$n\" = 0 ]"
 
 if [ "$QUICK" = "0" ]; then
-  log "E. 스모크 테스트 (18개)"
+  log "E. 스모크 테스트 (19개)"
   if ./smoke_test.sh >>"$REPORT" 2>&1; then PASS=$((PASS+1)); ok "스모크 테스트 통과 (상세는 보고서)"; else FAILS+=("스모크 테스트"); printf '\033[1;31m  ✘\033[0m 스모크 테스트 실패 — 보고서 참고\n'; fi
 fi
 
