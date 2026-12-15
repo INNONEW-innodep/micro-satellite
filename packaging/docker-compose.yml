@@ -34,6 +34,13 @@ services:
       - BACKEND_RUN_AS=${RUN_AS:-1000:1000}
       # cpu | gpu | auto — auto 는 여유 VRAM 3000 MiB 이상이면 GPU, 아니면 CPU 폴백.
       - BACKEND_WBMS_GPU=${WBMS_GPU:-auto}
+      # 탐지 엔진 이미지 — .env 의 WBMS_IMAGE 로 고른다(비우면 이 패키지에 든 wbms:0.13).
+      # wbms:v2 는 이 패키지에 들어 있지 않다 — 이미지와 기준 폴더 ./data/wbms_v2 를 따로 놓은 뒤에만 바꾼다.
+      # WBMS_ENGINE(legacy | v2 | auto)은 태그로 엔진을 가릴 수 없을 때만, WBMS_CPU_RUNTIME(예: runc)은
+      # 기본 런타임이 nvidia 인데 드라이버가 어긋난 서버에서만 넣는다.
+      - BACKEND_WBMS_IMAGE=${WBMS_IMAGE:-wbms:0.13}
+      - BACKEND_WBMS_ENGINE=${WBMS_ENGINE:-auto}
+      - BACKEND_WBMS_CPU_RUNTIME=${WBMS_CPU_RUNTIME:-}
     volumes:
       # 앱 코드(묶음을 풀어 둔 디렉터리) — 교체는 ./update_app.sh
       - ./app/current:/app

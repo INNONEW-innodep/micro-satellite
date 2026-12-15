@@ -34,6 +34,13 @@ services:
       - BACKEND_RUN_AS=${RUN_AS:-1000:1000}
       # cpu | gpu | auto — auto 는 여유 VRAM 3000 MiB 이상이면 GPU(30~60초), 아니면 CPU 폴백(10분 내외).
       - BACKEND_WBMS_GPU=${WBMS_GPU:-auto}
+      # 탐지 엔진 이미지 — .env 의 WBMS_IMAGE 로 고른다(비우면 wbms:0.13). wbms:v2 로 두면 v2 엔진으로 돈다.
+      # v2 는 기준 폴더 ./data/wbms_v2 가 있어야 하고(scripts/wbms_v2_setup.py), GPU 는 여유 VRAM 23000 MiB
+      # 이상일 때만 쓴다. WBMS_ENGINE(legacy | v2 | auto)은 태그로 엔진을 가릴 수 없을 때만,
+      # WBMS_CPU_RUNTIME(예: runc)은 기본 런타임이 nvidia 인데 드라이버가 어긋난 서버에서만 넣는다.
+      - BACKEND_WBMS_IMAGE=${WBMS_IMAGE:-wbms:0.13}
+      - BACKEND_WBMS_ENGINE=${WBMS_ENGINE:-auto}
+      - BACKEND_WBMS_CPU_RUNTIME=${WBMS_CPU_RUNTIME:-}
     volumes:
       - ./backend/data:/app/backend/data
       # SAR 원본·ingest 산출물은 이미지에 굽지 않고(수 GB) 읽기전용으로 붙인다.

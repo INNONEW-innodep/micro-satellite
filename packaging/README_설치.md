@@ -60,6 +60,9 @@ cd watercast-<버전>-<날짜>
 | `HOST_ROOT` | 비움 → `./start.sh` 를 실행한 디렉터리 | 이 패키지 디렉터리의 호스트 절대경로. 탐지 컨테이너 마운트 경로 변환용(6절) |
 | `RUN_AS` | 1000:1000 | 탐지 컨테이너 uid:gid = 산출물 소유자. `data/wbms_runs` 소유자(`id -u`:`id -g`)와 맞춘다 |
 | `WBMS_GPU` | auto | 탐지 장치. auto 는 여유 VRAM 3000 MiB 이상이면 GPU, 아니면 CPU 폴백. cpu / gpu(부족하면 잡 거절) |
+| `WBMS_IMAGE` | wbms:0.13 | 탐지 엔진 이미지. `wbms:v2` 로 바꾸면 v2 엔진으로 돈다(이 패키지에는 없다. 이미지와 `./data/wbms_v2` 를 먼저 놓는다. v2 는 여유 VRAM 23000 MiB 이상일 때만 GPU) |
+| `WBMS_ENGINE` | auto | 엔진 종류. auto 는 이미지 태그로 가린다. legacy / v2 는 태그로 가릴 수 없을 때만 |
+| `WBMS_CPU_RUNTIME` | (비움) | CPU 실행 때 쓸 docker 런타임. 기본 런타임이 nvidia 인데 드라이버가 어긋난 서버에서만 `runc` |
 | `SMSS_NET` | smss-net | 그 네트워크 이름 |
 
 바꾼 뒤 `./start.sh` 로 재기동한다. 값은 따옴표가 있어도 없어도 되고, 윈도 편집기(CRLF)로 고쳐도 된다.

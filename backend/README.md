@@ -94,6 +94,10 @@ BACKEND_WBMS_IMAGE=wbms:v2 uvicorn backend.app.main:app --host 0.0.0.0 --port 80
 | `BACKEND_WBMS_V2_FUSION_DIR` | ③ · ④ 작업 폴더 | 옛 폴더 이름 + `_v2` |
 | `BACKEND_WBMS_CPU_RUNTIME` | CPU 실행에 쓸 도커 런타임(예: `runc`) — 기본 런타임이 `nvidia` 인데 드라이버가 어긋난 머신용 | 없음 |
 
+compose 로 띄운 서버는 `.env` 에 `WBMS_IMAGE=wbms:v2` 한 줄을 넣고 `docker compose up -d` 합니다
+(`WBMS_ENGINE`, `WBMS_CPU_RUNTIME` 도 같은 방식). 기준 폴더는 `./data/wbms_v2`, 수체 지도는 `./data/wbms_runs/wb_v2` 입니다.
+`GET /api/v1/wbms/status` 의 `engine` 이 `v2`, `v2_ref_available` 이 `true` 면 켜진 것입니다.
+
 옛 판과 달라지는 것:
 
 - **②** Umbra 가 0.5 m 전용 모델로 돕니다(`--sensor umbra`, 전처리 영상도 0.5 m). SAR 마스크는 기준 폴더의
@@ -107,6 +111,10 @@ BACKEND_WBMS_IMAGE=wbms:v2 uvicorn backend.app.main:app --host 0.0.0.0 --port 80
   그날 수위계 값(WAMIS, 바깥 통신 필요)으로 옮깁니다. 장면 파이프라인의 수위 단계가 함께 돌리며, 실패하면 ③ 판독 수위만 남기고
   경고를 적습니다. 산출은 관측소 EL 이라 하천 지점은 수위표 읽음값(EL − 영점 표고)으로 옮겨 적습니다(`corrected_basis`).
   `POST /wbms/fusion/corrections` 는 v2 서버에서 409 입니다.
+- **올린 사진의 메타** v2 의 ② 는 사진 옆 `<이름>_meta.json` 에 궤도 번호 · 궤도 방향 · 촬영일 · 좌상단 좌표 · 화소 간격이
+  모두 있어야 끝까지 돕니다. `pre_file` 로 올린 사진처럼 이 값이 없는 메타는 등록 단계가 채웁니다: 좌상단 좌표와 화소 간격은
+  사진 격자에서 읽고, 궤도 번호는 `NA`, 궤도 방향은 `UNKNOWN`(모름)으로 적습니다. 이미 있는 값은 건드리지 않습니다.
+  궤도 값은 계산에 쓰이지 않고 산출 메타로만 넘어갑니다.
 - 면적만 쓰는 장면(대청 Umbra 2026-09-25)은 수위를 내지 않고 ④ 이력에도 넣지 않습니다(`catalog.json` 의 `gate_exclude`).
 - v2 기록(`engine: "v2"`)은 지점 창과 판독 방식이 달라 옛 기록과 원 수위 · 면적을 나란히 비교할 수 없고, 옛 기록의 보정값도 물려받지 않습니다.
 
