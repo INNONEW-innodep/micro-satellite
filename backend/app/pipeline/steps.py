@@ -17,8 +17,10 @@
 
 from __future__ import annotations
 
+import fnmatch
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -69,6 +71,16 @@ LEVEL_FORECAST_SCHEMA = "watercast.level_forecast/1"  # 2026-10-20 장면 폴더
 # POST /scenes/level-forecast/refresh 가 다시 만든다. 2 = 기준면 보정·기상 뒤처짐 대체·지점 입력 요약(inputs) 추가.
 LEVEL_FORECAST_WRITER = 2
 LEVELS_NOTE_KO = "WBMS ③ 위성 상대 수위와 ④ 융합 LSTM 당일 보정 수위. 보정치가 수위계 기준면과 같다."
+# WBMS v2(2026-12 전달판) 로 만든 기록에 붙는 설명 — 옛 기록과 한 파일에 섞일 수 있어 기록마다 engine 을 적는다
+LEVELS_NOTE_V2_KO = (
+    "engine 이 v2 인 기록: WBMS v2 ③ 판독 수위와 ④ 게이트 보정 수위. 보정 수위는 그 지점 수위계 자료와 같은 기준"
+    "(하천 지점은 수위표 읽음값 = EL − 영점표고, 댐은 EL)으로 옮겨 적었다. water_area_km2 는 지점 창 안의 물 화소 수 × "
+    "화소 넓이이고(전달 모듈은 이 값을 면적 산출로 내지 않는다) 장면 전체 수체 면적은 scene_water_area_km2 다. "
+    "v2 는 지점 창과 판독 방식이 달라 옛 기록과 원 수위·면적을 나란히 비교할 수 없다."
+)
+LEVEL_ENGINE_V2 = "v2"
+AREA_ONLY_SCENE_NOTE = "전달처가 면적만 쓰도록 정한 장면(수체 지도에서 댐 위아래 물이 이어져 수위를 믿을 수 없음) — 수위 산출 생략"
+LSMAP_MISSING_WARNING = "레이오버·그림자 지도(<전처리 이름>_lsmap.tif)가 전처리 영상 옆에 없어 가림 화소를 빼지 않고 수위를 읽었다"
 
 # ③ calc_wlwa 의 DEM — 인수 패키지 06_aux 기준 상대경로. SAR(ICEYE)는 날짜별 격자 정렬본 디렉터리
 # (<date>_DEM_32652.tif), 광학은 NGII 3 m 단일 파일(scripts/wbms_chain_runner.py SENSORS 와 같다).
@@ -185,11 +197,11 @@ def write_aligned_dem(source: Path, grid_like: Path, target: Path) -> Path:
     return target
 
 
-def pre_image_problems(path: Path, sensor_type: str) -> tuple[list[str], list[str]]:
+def pre_image_problems(path: Path, sensor_type: str, pixel_m: float = PRE_PIXEL_M) -> tuple[list[str], list[str]]:
     """전처리 영상이 탐지 모델 입력 규격(① Pre)인지 본다 — (탐지를 막을 사유, 알리기만 할 사유).
 
     밴드 수가 다르거나 미터 단위 좌표계가 아니면 모델이 엉뚱한 마스크를 내거나 죽으므로 탐지 전에 멈춘다.
-    좌표계·화소 크기가 규격(EPSG:32652, 3 m)과 다른 것은 돌 수는 있어 경고로만 남긴다.
+    좌표계·화소 크기가 규격(EPSG:32652, 3 m — 센서 카탈로그에 pixel_m 이 있으면 그 값)과 다른 것은 돌 수는 있어 경고로만 남긴다.
     """
 
     errors: list[str] = []
@@ -216,8 +228,8 @@ def pre_image_problems(path: Path, sensor_type: str) -> tuple[list[str], list[st
         if crs.to_string().upper() != PRE_CRS:
             notes.append(f"전처리 영상의 좌표계가 {crs.to_string()} — 규격은 {PRE_CRS}")
         pixel = (abs(transform.a) + abs(transform.e)) / 2.0
-        if abs(pixel - PRE_PIXEL_M) > 0.1:
-            notes.append(f"전처리 영상의 화소가 {pixel:.2f} m — 규격은 {PRE_PIXEL_M:.0f} m (모델 학습 해상도와 달라 탐지 품질이 떨어질 수 있다)")
+        if abs(pixel - pixel_m) > 0.1 * min(1.0, pixel_m):
+            notes.append(f"전처리 영상의 화소가 {pixel:.2f} m — 규격은 {pixel_m:g} m (모델 학습 해상도와 달라 탐지 품질이 떨어질 수 있다)")
     return errors, notes
 
 
@@ -294,6 +306,8 @@ def inherit_level_correction(new: dict[str, Any], old: Mapping[str, Any] | None)
 
     if old is None or new.get("corrected_water_level_m") is not None or old.get("corrected_water_level_m") is None:
         return False
+    if (new.get("engine") or None) != (old.get("engine") or None):
+        return False  # 엔진 세대가 다르면 지점 창·판독 방식이 달라 원 수위가 우연히 같아도 같은 산출이 아니다
     try:
         same = abs(float(new["water_level_m"]) - float(old["water_level_m"])) <= LEVEL_RAW_TOLERANCE_M
     except (KeyError, TypeError, ValueError):
@@ -305,6 +319,51 @@ def inherit_level_correction(new: dict[str, Any], old: Mapping[str, Any] | None)
     new["correction_mode"] = "inherited"
     new["correction_inherited_from"] = old.get("correction_inherited_from") or old.get("source")
     new["correction_note"] = "③ 원 수위가 기존 기록과 같아 ④ 보정값을 이어받음(장면 파이프라인 재처리)"
+    return True
+
+
+def apply_gate_correction(item: dict[str, Any], hit: Mapping[str, Any], *, run_id: str | None = None,
+                          validation_status: str | None = None) -> bool:
+    """v2 ④ 게이트 산출 한 건을 위성 수위 기록에 얹는다 — 보정 수위를 그 지점 수위계 자료와 같은 기준으로 옮겨 적는다.
+
+    게이트의 보정 수위는 표고(EL)다. 하천 지점은 모듈이 수위표 읽음값에 영점표고(``gdt_used``)를 더해 EL 로 만들어
+    썼으므로 같은 값을 빼면 우리 수위계 계열(수위표 읽음값)과 같은 기준이 된다. 댐 지점은 ``gdt_used`` 가 없고
+    수위계 계열도 EL 이라 그대로 둔다. 값이 없거나 유한하지 않으면 False(기록은 그대로).
+    """
+
+    def number(value: Any) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value) if math.isfinite(float(value)) else None
+
+    corrected_el = number(hit.get("corrected_water_level_m"))
+    if corrected_el is None:
+        return False
+    zero = number(hit.get("gdt_used"))
+    corrected = round(corrected_el - zero, 4) if zero is not None else round(corrected_el, 4)
+    raw = number(item.get("water_level_m"))
+    item["corrected_water_level_m"] = corrected
+    item["offset_m"] = round(corrected - raw, 4) if raw is not None else None
+    item["correction_mode"] = "gate"
+    item["corrected_basis"] = "staff_gauge" if zero is not None else "elevation"
+    item["gate"] = {
+        "corrected_el_m": round(corrected_el, 4),
+        "gdt_used": zero,
+        "readout_m": hit.get("water_level_m"),
+        "baseline_b_m": hit.get("baseline_b_m"),
+        "check_gauge_el_m": hit.get("check_gauge_el_m"),
+        "check_error_m": hit.get("check_error_m"),
+        "trust": hit.get("trust"),
+        "n_history": hit.get("n_history"),
+        "date_kst": hit.get("date"),
+        "scene_key": hit.get("scene_key"),
+        "run_id": run_id,
+        "validation_status": validation_status,
+    }
+    item["correction_note"] = (
+        "WBMS v2 ④ 게이트 보정 — 같은 지점의 다른 장면 판독값과 그날 수위계 값의 관계로 옮긴 수위. "
+        + ("수위표 읽음값 기준(EL − 영점표고)으로 적었다." if zero is not None else "표고(EL) 기준이다.")
+    )
     return True
 
 
@@ -336,6 +395,7 @@ class PipelineServices:
     store: Any
     settings: Any
     wbms_settings: Any
+    gate: Any = None  # WbmsGateAdapter — WBMS v2 의 ④ (옛 엔진에서는 쓰지 않는다)
 
     @classmethod
     def from_app(cls, app: Any) -> PipelineServices:
@@ -350,6 +410,7 @@ class PipelineServices:
             store=state.store,
             settings=state.settings,
             wbms_settings=getattr(state, "wbms_settings", None) or wbms.settings,
+            gate=getattr(state, "wbms_gate", None),
         )
 
     @property
@@ -721,7 +782,7 @@ class ScenePipelineRunner:
             raise FileNotFoundError(f"마스크 파일이 없음: {mask}")
         if mask is None and (record.get("options") or {}).get("detect", True):
             # 이 영상이 그대로 탐지 모델에 들어간다 — 규격이 아니면 엉뚱한 마스크가 나오기 전에 여기서 멈춘다
-            problems, notes = pre_image_problems(pre_tif, str(record.get("sensor_type") or ""))
+            problems, notes = pre_image_problems(pre_tif, str(record.get("sensor_type") or ""), self._pixel_m(record))
             if problems:
                 raise ValueError(" / ".join(problems))
             for note in notes:
@@ -900,6 +961,18 @@ class ScenePipelineRunner:
         except (AttributeError, KeyError):
             return key or str(record["sensor"]).lower(), str(record["sensor"])
 
+    def _pixel_m(self, record: dict[str, Any]) -> float:
+        """이 센서의 ① 전처리 영상 기준 화소 크기(m) — 카탈로그에 없으면 3 m."""
+
+        catalog = getattr(self.services.wbms, "catalog", None)
+        try:
+            return float(catalog.pixel_m(str(record.get("sensor_key") or "")))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return PRE_PIXEL_M
+
+    def _is_v2(self) -> bool:
+        return bool(getattr(self.services.wbms_settings, "is_v2", False))
+
     # ── 3. area ─────────────────────────────────────────────────────────────
     def step_area(self, record: dict[str, Any]) -> str:
         internal = record["internal"]
@@ -957,11 +1030,14 @@ class ScenePipelineRunner:
             if area_records:
                 self._store_levels(record, area_records)
             raise
+        gate_text = self._apply_gate(record, records, Path(mask)) if self._is_v2() else None
         self._store_levels(record, records + area_records)
         parts = [
             f"{r['loc_id']} {float(r['water_level_m']):.3f} m" for r in records if r.get("water_level_m") is not None
         ]
         detail = f"{len(records)}지점 — " + ", ".join(parts) if parts else f"{len(records)}지점(수위 없음)"
+        if gate_text:
+            detail += f" · {gate_text}"
         return f"{detail} · {area_text}" if area_text else detail
 
     def _store_levels(self, record: dict[str, Any], records: list[dict[str, Any]]) -> None:
@@ -1022,6 +1098,8 @@ class ScenePipelineRunner:
         testbed = str(internal.get("testbed") or "")
         if not testbed or testbed not in wbms.catalog.testbeds:
             raise StepSkipped(f"지역 '{record['region_id']}' 에 WBMS 테스트베드가 없어 ③ calc_wlwa 를 돌릴 수 없음")
+        if self._is_v2():
+            return self._wlwa_records_v2(record, mask)
         sensor_type = str(record["sensor_type"]).upper()
         dem_rel = (DEM_BY_TESTBED.get(testbed) or {}).get(sensor_type)
         if not dem_rel:
@@ -1095,6 +1173,198 @@ class ScenePipelineRunner:
             self._warn(record, f"③ calc_wlwa 실패: {failure}")
         return records
 
+    def _wlwa_records_v2(self, record: dict[str, Any], mask: Path) -> list[dict[str, Any]]:
+        """WBMS v2 의 ③ — 지형은 모듈이 기준 폴더(/bundle)에서 스스로 고르므로 ``--dem`` 을 주지 않는다.
+
+        지점은 카탈로그의 v2 목록(센서가 좁혀 둔 지점만), 가림 화소 제외(``--lsmap``)는 그 지도가 있는 센서에서만 켠다.
+        """
+
+        internal = record["internal"]
+        wbms = self.services.wbms
+        wbms_settings = self.services.wbms_settings
+        testbed = str(internal["testbed"])
+        sensor_key = str(record["sensor_key"])
+        problems = wbms_settings.v2_ref_problems()
+        if problems:
+            raise StepSkipped("WBMS v2 기준 폴더가 갖춰지지 않음: " + "; ".join(problems))
+        stations = wbms.catalog.stations_for(testbed, sensor_key)
+        if not stations:
+            raise StepSkipped(f"테스트베드 '{testbed}' × {record['sensor']} 로 수위를 내는 지점이 없음")
+        wb_input = self._stage_wb_input(record, mask)
+        base = str(internal["wlwa_base"])
+        if any(fnmatch.fnmatch(base, pattern) for pattern in wbms.catalog.gate_excluded(testbed)):
+            raise StepSkipped(AREA_ONLY_SCENE_NOTE)
+        tb_code = str(wbms.catalog.testbed(testbed).get("code") or testbed.capitalize())
+        module_sensor, module_name = self._module_sensor(record)
+        date_digits = str(internal["date_digits"])
+        lsmap_args, lsmap_mount = self._lsmap_option(record, wb_input, base)
+        fusion_root = Path(wbms_settings.fusion_work_dir)
+        records: list[dict[str, Any]] = []
+        failures: list[str] = []
+        notes: list[str] = []
+        timeout_s = float(getattr(wbms_settings, "fusion_timeout_s", 600.0))
+        for loc in stations:
+            out_dir = fusion_root / "wlwa" / sensor_key / loc
+            _runner_writable(out_dir)
+            mounts: list[tuple[Path, str, bool]] = [
+                (Path(wbms_settings.v2_ref_dir), "/bundle", True),
+                (wb_input, "/wb", True),
+                (out_dir, "/out", False),
+            ]
+            if lsmap_mount is not None:
+                mounts.append(lsmap_mount)
+            argv = docker_prefix(wbms_settings.docker_bin, wbms_settings.docker_image, mounts)
+            argv += [
+                "python3", f"{CONTAINER_MODULE_DIR}/calc_wlwa.py",
+                "--wb_result_dir", "/wb",
+                "--sensor", module_sensor, "--testbed", testbed, "--loc_id", loc,
+                "--start_date", date_digits, "--end_date", date_digits,
+                *lsmap_args, "--output_dir", "/out", "--force",
+            ]
+            result = wbms.runner.run(argv, timeout_s=timeout_s)
+            if result.returncode != 0:
+                failures.append(f"{loc}: {summarize_failure(result)}")
+                continue
+            stem = f"WLWA_{tb_code}_{module_name}_{loc}_{date_digits}_{date_digits}"
+            doc_path = out_dir / f"{stem}.json"
+            qc = self._read_json(out_dir / f"{stem}_qc.json")
+            if qc.get("status") != "COMPLETE" or not doc_path.is_file():
+                notes.append(f"{loc}: 산출 없음(지점 창이 장면 밖이거나 기간 내 수체 지도 없음)")
+                continue
+            for raw in self._read_json(doc_path).get("records") or []:
+                if str(raw.get("date") or "")[:8] != date_digits:
+                    continue
+                records.append(self._level_record_v2(record, raw, loc, doc_path))
+        if not records:
+            if failures:
+                raise RuntimeError("; ".join(failures))
+            raise StepSkipped("; ".join(notes) or "③ calc_wlwa 산출 없음")
+        for failure in failures:
+            self._warn(record, f"③ calc_wlwa 실패: {failure}")
+        return records
+
+    def _lsmap_option(self, record: dict[str, Any], wb_input: Path, base: str) -> tuple[list[str], tuple[Path, str, bool] | None]:
+        """v2 ③ 의 가림 화소 제외 — (모듈 인자, 붙일 파일). 지도가 없는 센서는 인자를 주지 않는다(모듈 기본값).
+
+        지도는 전처리 영상 옆의 ``<전처리 이름>_lsmap.tif`` 다. 모듈은 꾸민 완료 마커의 ``input.path`` 이름으로 찾으므로
+        그 이름으로 ``/lsmap`` 에 붙여 준다. 없으면 가림 화소를 빼지 않고 읽게 하고(``--lsmap off``) 경고를 남긴다.
+        """
+
+        internal = record["internal"]
+        try:
+            wanted = bool(self.services.wbms.catalog.sensor(str(record["sensor_key"])).get("lsmap"))
+        except (AttributeError, KeyError):
+            wanted = False
+        if not wanted:
+            return [], None
+        marker = self._read_json(wb_input / f"{base}_qc.json")
+        upstream = marker.get("input") if isinstance(marker.get("input"), dict) else {}
+        pre_stem = Path(str(upstream.get("path") or "")).stem
+        found: Path | None = None
+        for key in ("pre_tif", "pre_source"):
+            raw = internal.get(key)
+            if not raw:
+                continue
+            candidate = Path(str(raw)).with_name(Path(str(raw)).stem + "_lsmap.tif")
+            if candidate.is_file():
+                found = candidate
+                break
+        if found is None or not pre_stem:
+            self._warn(record, LSMAP_MISSING_WARNING)
+            return ["--lsmap", "off"], None
+        with self.lock:
+            internal["lsmap_tif"] = str(found)
+            self.save(record)
+        return ["--lsmap", "on", "--lsmap_dir", "/lsmap"], (found, f"/lsmap/{pre_stem}_lsmap.tif", True)
+
+    def _level_record_v2(self, record: dict[str, Any], raw: dict[str, Any], loc: str, doc_path: Path) -> dict[str, Any]:
+        """v2 ③ 산출 한 건 → 위성 수위 기록. 모듈의 water_area_km2 는 장면 전체 면적이라 지점 창 값으로 바꿔 적는다."""
+
+        item = self._level_record(record, raw, loc, doc_path)
+        pixels, pixel_m = raw.get("n_water_pixels"), raw.get("pixel_size_m")
+        window_area: float | None = None
+        if isinstance(pixels, (int, float)) and isinstance(pixel_m, (int, float)) and not isinstance(pixels, bool):
+            window_area = round(float(pixels) * float(pixel_m) ** 2 / 1e6, 6)
+        item.update({
+            "engine": LEVEL_ENGINE_V2,
+            "water_area_km2": window_area,
+            "area_scope": "window",
+            "window_water_pixels": pixels,
+            "scene_water_area_km2": raw.get("water_area_km2"),
+            "scene_valid_area_km2": raw.get("valid_area_km2"),
+            "corrected_water_level_m": None,
+            "offset_m": None,
+            "correction_mode": "none",
+            "correction_note": "WBMS v2 ③ 판독 수위(지점 창 물가선의 지형 표고 중앙값) — ④ 게이트 보정 전",
+        })
+        return item
+
+    def _apply_gate(self, record: dict[str, Any], records: list[dict[str, Any]], mask: Path) -> str | None:
+        """v2 ④ — 게이트 보정을 한 번 돌려 이 장면의 기록에 보정 수위를 얹는다. 돌려주는 값은 단계 설명에 붙일 한 줄.
+
+        게이트는 이 테스트베드에 쌓인 수체 지도 전부와 그날의 수위계 값(모듈이 WAMIS 에서 받는다)을 쓴다. 돌리지
+        못하거나 지점이 실패해도 ③ 판독 수위는 남기고 경고만 적는다.
+        """
+
+        gate = getattr(self.services, "gate", None)
+        if gate is None or not getattr(gate, "available", False) or not records:
+            return None
+        internal = record["internal"]
+        base = str(internal.get("wlwa_base") or "")
+        found = _WB_STAMP_RE.match(f"{base}.tif")
+        stamp = found.group(1) if found else ""
+        if len(stamp) != 15:
+            self._warn(record, "④ 게이트 보정 건너뜀: 수체 지도 이름에 촬영 시각(초 단위)이 없다")
+            return None
+        _module_key, sat_name = self._module_sensor(record)
+        scene_key = f"{sat_name}_{stamp}Z"
+        current: dict[str, Path] = {}
+        try:
+            inside = Path(self.services.wbms_settings.wb_output_dir).resolve() in mask.resolve().parents
+        except OSError:
+            inside = False
+        if not inside:
+            current[f"{base}.tif"] = mask  # 탐지 산출 폴더 밖의 지도(업로드 마스크)는 이번 실행에만 얹는다
+        try:
+            outcome = gate.run(str(internal["testbed"]), str(record["sensor_key"]), current=current)
+        except Exception as exc:  # noqa: BLE001 — ④ 가 안 돌아도 ③ 판독 수위는 남긴다
+            self._warn(record, f"④ 게이트 보정을 돌리지 못해 ③ 판독 수위만 남긴다: {type(exc).__name__}: {exc}")
+            return None
+        stations = outcome.get("stations") or {}
+        applied = 0
+        problems: list[str] = []
+        for item in records:
+            loc = str(item.get("loc_id"))
+            station = stations.get(loc)
+            if station is None:
+                continue
+            if station.get("status") != "COMPLETE":
+                problems.append(f"{loc}: {station.get('reason') or station.get('status')}")
+                continue
+            hit = next(
+                (g for g in station.get("records") or []
+                 if g.get("scene_key") == scene_key or Path(str(g.get("source_wb") or "")).name == f"{base}.tif"),
+                None,
+            )
+            doc = station.get("doc") or {}
+            if hit is None or not apply_gate_correction(
+                item, hit, run_id=outcome.get("run_id"), validation_status=doc.get("validation_status")
+            ):
+                problems.append(f"{loc}: 이 장면의 보정값 없음")
+                continue
+            applied += 1
+        with self.lock:
+            internal["gate"] = {
+                "run_id": outcome.get("run_id"), "returncode": outcome.get("returncode"),
+                "elapsed_s": outcome.get("elapsed_s"), "n_scenes": len(outcome.get("scenes") or []),
+                "output_dir": outcome.get("output_dir"), "scene_key": scene_key,
+                "stations": {loc: {"status": s.get("status"), "reason": s.get("reason")} for loc, s in stations.items()},
+            }
+            self.save(record)
+        if problems:
+            self._warn(record, "④ 게이트 보정이 빠진 지점 — " + "; ".join(problems))
+        return f"④ 게이트 보정 {applied}/{len(records)}지점(장면 {len(outcome.get('scenes') or [])}장 이력)"
+
     def _aligned_dem_dir(self, record: dict[str, Any], mask: Path, testbed: str, date_digits: str, missing: Path) -> Path:
         """날짜별 정렬 DEM 이 없는 SAR 장면 — 테스트베드의 단일 DEM 을 이 장면(마스크) 격자에 맞춰 만든 폴더를 돌려준다.
 
@@ -1145,16 +1415,26 @@ class ScenePipelineRunner:
             link_or_copy(source_meta, wb_input / f"{base}_meta.json")
         else:
             write_json(wb_input / f"{base}_meta.json", self._synth_wb_meta(record, mask, stamp))
-        write_json(wb_input / f"{base}_qc.json", {
+        marker: dict[str, Any] = {
             "base": base, "status": "COMPLETE",
             "products": [f"{base}.tif", f"{base}_meta.json"],
             "params": {"sensor_name": sensor_name, "testbed": testbed, "image_date": str(internal["date_digits"]),
                        "sensor_catalog_key": record.get("sensor_key")},
             "note_ko": "장면 파이프라인이 ③ calc_wlwa 입력용으로 꾸민 완료 마커(원 마스크 하드링크/복사)",
             "source_mask": str(mask), "pipeline_id": record["pipeline_id"],
-        })
+        }
+        if self._is_v2():
+            # v2 의 ③ 은 레이오버·그림자 지도를 이 칸에 적힌 전처리 영상 이름으로 찾는다(<이름>_lsmap.tif)
+            source_qc = self._read_json(mask.with_name(mask.stem + "_qc.json"))
+            upstream = source_qc.get("input") if isinstance(source_qc.get("input"), dict) else None
+            if not (upstream and upstream.get("path")) and internal.get("pre_tif"):
+                upstream = {"path": f"/scene/{Path(str(internal['pre_tif'])).name}"}
+            if upstream:
+                marker["input"] = upstream
+        write_json(wb_input / f"{base}_qc.json", marker)
         with self.lock:
             internal["wlwa_input_dir"] = str(wb_input)
+            internal["wlwa_base"] = base
             self.save(record)
         return wb_input
 
@@ -1246,6 +1526,8 @@ class ScenePipelineRunner:
         merged = kept + [dict(item) for item in new_records]
         merged.sort(key=lambda item: (iso_date(str(item.get("date") or "")), str(item.get("loc_id") or ""), str(item.get("satellite") or "")))
         payload["records"] = merged
+        if any(item.get("engine") == LEVEL_ENGINE_V2 for item in merged):
+            payload["note_v2_ko"] = LEVELS_NOTE_V2_KO
         payload["updated_at"] = utc_now_iso()
         write_json(path, payload)
         with self.lock:

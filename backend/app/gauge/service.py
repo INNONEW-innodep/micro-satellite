@@ -997,9 +997,12 @@ class GaugeForecastService:
         summary = None
         if errors:
             summary = {"n": len(errors), "rmse_m": float(np.sqrt(np.mean(np.square(errors)))), "mae_m": float(np.mean(errors))}
+        note = "위성 수위는 관측일 산출이며 예측이 아니다. corrected_* 는 지역별 보정(부산: 융합 LSTM 당일 보정, 대청: 수위대 상수)."
+        if any(x.get("engine") == "v2" for x in out):
+            note += (" engine 이 v2 인 기록의 corrected_* 는 WBMS v2 ④ 게이트 보정이다"
+                     "(같은 지점의 다른 장면 판독값과 수위계 값의 관계로 옮긴 값, 수위계 자료와 같은 높이 기준).")
         return {"region_id": region_id, "station_id": station_id, "loc_id": loc, "location": location, "records": out, "n": len(out),
-                "period": period, "comparison": summary,
-                "note_ko": "위성 수위는 관측일 산출이며 예측이 아니다. corrected_* 는 지역별 보정(부산: 융합 LSTM 당일 보정, 대청: 수위대 상수)."}
+                "period": period, "comparison": summary, "note_ko": note}
 
     def fill_area_only_levels(self, region_id: str, *, force: bool = False) -> dict[str, Any]:
         """면적 전용 위치의 빠진 기록을 장면 마스크에서 세어 채운다(2026-12-07).

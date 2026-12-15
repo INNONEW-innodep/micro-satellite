@@ -29,6 +29,7 @@ from .schemas import (
 )
 from .adapters.gauge_level import GaugeLevelForecastAdapter
 from .adapters.wbms_fusion import WbmsFusionAdapter
+from .adapters.wbms_gate import WbmsGateAdapter
 from .adapters.wbms_segmentation import WbmsSegmentationJobAdapter
 from .gauge.forecasters import build_forecaster_registry
 from .gauge.jobs import GaugeTrainJobs
@@ -107,6 +108,8 @@ def create_app(
     app.state.wbms_settings = wbms_settings
     app.state.wbms_segmentation = WbmsSegmentationJobAdapter(wbms_settings, wbms_runner)
     app.state.wbms_fusion = WbmsFusionAdapter(wbms_settings, wbms_runner)
+    # WBMS v2 의 ④(게이트 보정) — 옛 엔진에서는 available 이 False 라 파이프라인이 부르지 않는다
+    app.state.wbms_gate = WbmsGateAdapter(wbms_settings, wbms_runner, catalog=app.state.wbms_segmentation.catalog)
     # 수체 탐지 어댑터 레지스트리 — 인도 WBMS 도커 모델이 첫 내장 어댑터
     segmenters = SegmenterRegistry()
     segmenters.register(WbmsDockerSegmenter(app.state.wbms_segmentation))

@@ -182,6 +182,9 @@ async def list_scenes(
         "- 연계 파라미터 6종(order_id·scene_id·work_id·algm_id·product_type·product_id)은 탐지 잡·규약 파일명·완료 로그에 그대로 쓰인다.\n"
         "- 부산 ICEYE 의 ③ 위성 수위는 장면 격자에 맞춘 날짜별 DEM 이 필요하다. 인수 자료에 없는 날짜는 NGII 3 m DEM 을 장면 격자로 "
         "옮겨 자동으로 만든다(경고에 남는다).\n"
+        "- 탐지 엔진이 WBMS v2 인 서버(`GET /wbms/status` 의 `engine` 이 `v2`)에서는 Umbra 가 0.5 m 전용 모델로 돈다"
+        "(`--sensor umbra`, 산출물 `WB_<TB>_Umbra_*`, 전처리 영상도 0.5 m). 수위 단계는 ③ 판독 뒤 ④ 게이트 보정까지 함께 돌려 "
+        "보정 수위를 낸다. 부산 ICEYE 는 `pre_path` 로 넣은 사진 옆에 `<전처리 이름>_lsmap.tif`(가림 지도)가 있으면 그 화소를 빼고 읽는다.\n"
         "- 같은 지역의 같은 장면(`<yyyymmdd>_<센서>`) 파이프라인이 돌고 있으면 409. 잘못된 입력은 422, 모르는 지역은 404."
     ),
 )
