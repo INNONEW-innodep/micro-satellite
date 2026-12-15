@@ -72,6 +72,46 @@ mock 합니다.
   응답 `warnings`에 WARN으로 남습니다. 경로·이미지·타임아웃은 `BACKEND_WBMS_*`
   환경변수로 바꿀 수 있습니다(`backend/app/wbms/config.py`).
 
+### WBMS v2 엔진 (wbms:v2 = wbms:0.24, 2026-12-14 전달판)
+
+기본값은 옛 판(`wbms:0.13`) 그대로입니다. 이미지 태그를 v2 로 주면 엔진이 바뀝니다.
+
+```bash
+# 1) 이미지 올리기(전달 묶음의 이미지 tar) — wbms:0.13 은 그대로 둔다
+docker load -i wbms_image_v2_20261214.tar
+# 2) 기준 폴더(data/wbms_v2)와 ④ 이력(data/wbms_runs/wb_v2)을 전달 묶음에서 만든다(체크섬 확인 포함)
+.venv/bin/python scripts/wbms_v2_setup.py --bundles <묶음 두 개가 풀린 폴더>
+# 3) v2 로 띄운다
+BACKEND_WBMS_IMAGE=wbms:v2 uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+```
+
+| 환경 변수 | 뜻 | 기본 |
+|---|---|---|
+| `BACKEND_WBMS_IMAGE` | 태그가 `v2*` 이거나 0.20 이상이면 v2 엔진 | `wbms:0.13` |
+| `BACKEND_WBMS_ENGINE` | `legacy` \| `v2` \| `auto` — 태그로 못 가릴 때만 | `auto` |
+| `BACKEND_WBMS_V2_REF_DIR` | 기준 폴더(`model/`, `03_dem/`, `03_mask/`) | `data/wbms_v2` |
+| `BACKEND_WBMS_V2_WB_DIR` | v2 수체 지도 폴더(④ 가 이력으로 읽는다) | `data/wbms_runs/wb_v2` |
+| `BACKEND_WBMS_V2_FUSION_DIR` | ③ · ④ 작업 폴더 | 옛 폴더 이름 + `_v2` |
+| `BACKEND_WBMS_CPU_RUNTIME` | CPU 실행에 쓸 도커 런타임(예: `runc`) — 기본 런타임이 `nvidia` 인데 드라이버가 어긋난 머신용 | 없음 |
+
+옛 판과 달라지는 것:
+
+- **②** Umbra 가 0.5 m 전용 모델로 돕니다(`--sensor umbra`, 전처리 영상도 0.5 m). SAR 마스크는 기준 폴더의
+  `03_mask/` → 없으면 사진의 유효 범위로 만듭니다(대청 Umbra 전달 마스크와 화소 단위로 같음).
+  GPU 는 빈 메모리 약 23 GB 가 있어야 쓰고, 모자라면 CPU 로 돕니다(제한 시간 7,200초).
+- **③** 지점 목록이 바뀝니다: 부산 `gimhae · yangsan · hupo · jeongcheon · hagueon_in`, 대청 `daecheong · jojeongji`
+  (Umbra 는 `jojeongji` 만). `gupo` · `bangsuro` 는 더 내지 않습니다. 모듈이 내는 `water_area_km2` 는 장면 전체 면적이라,
+  기록의 `water_area_km2` 에는 지점 창 면적(창 안 물 화소 수 × 화소 넓이, `area_scope: "window"`)을 적고 장면 전체 값은
+  `scene_water_area_km2` 로 따로 둡니다. ICEYE 는 `pre_path` 로 넣은 사진 옆에 `<이름>_lsmap.tif` 가 있으면 가림 화소를 빼고 읽습니다.
+- **④** 융합 LSTM 이 아니라 **게이트 보정**(`Correct.py`)입니다. 같은 지구 · 같은 위성 묶음의 지난 수체 지도를 이력으로 읽고
+  그날 수위계 값(WAMIS, 바깥 통신 필요)으로 옮깁니다. 장면 파이프라인의 수위 단계가 함께 돌리며, 실패하면 ③ 판독 수위만 남기고
+  경고를 적습니다. 산출은 관측소 EL 이라 하천 지점은 수위표 읽음값(EL − 영점 표고)으로 옮겨 적습니다(`corrected_basis`).
+  `POST /wbms/fusion/corrections` 는 v2 서버에서 409 입니다.
+- 면적만 쓰는 장면(대청 Umbra 2026-09-25)은 수위를 내지 않고 ④ 이력에도 넣지 않습니다(`catalog.json` 의 `gate_exclude`).
+- v2 기록(`engine: "v2"`)은 지점 창과 판독 방식이 달라 옛 기록과 원 수위 · 면적을 나란히 비교할 수 없고, 옛 기록의 보정값도 물려받지 않습니다.
+
+`GET /api/v1/wbms/status` 의 `engine`, `v2_ref_available`, `v2_ref_problems`, `level_correction` 으로 지금 상태를 봅니다.
+
 `POST /predictions`는 multipart form입니다. `files`의 전달 순서가 시간 순서이며 한 NPY에
 `[T,H,W]` 전체 시퀀스를 담을 수도 있습니다. PNG/TIFF 여러 장을 보낼 수도 있습니다.
 
