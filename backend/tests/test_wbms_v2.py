@@ -89,6 +89,7 @@ class V2FakeRunner(GeoFakeRunner):
         self.gate_run_id = "20261215T000000Z_test"
         self.gate_marker_run_id: str | None = None  # 완료 표지에 다른 실행 번호를 적어 옛 산출을 흉내 낸다
         self.acq_stamp = "000000"
+        self.detect_pre_meta: list[dict] = []     # ② 가 입력 옆에서 읽은 전처리 설명 파일
 
     def run(self, argv: list[str], timeout_s: float) -> CommandResult:
         if "/WBMS/wbms_modules/Correct.py" in argv:
@@ -100,6 +101,9 @@ class V2FakeRunner(GeoFakeRunner):
         out_host = _mounts(argv)[_arg(argv, "--output_dir")]
         image_date = _arg(argv, "--image_date")
         sensor_name = V2_SENSOR_NAMES[_arg(argv, "--sensor")]
+        container_dir, _, input_name = _arg(argv, "--input").rpartition("/")
+        pre_meta = _mounts(argv)[container_dir] / (Path(input_name).stem + "_meta.json")
+        self.detect_pre_meta.append(json.loads(pre_meta.read_text(encoding="utf-8")) if pre_meta.is_file() else {})
         base = f"WB_{TB_CODES[_arg(argv, '--testbed')]}_{sensor_name}_{image_date}T{self.acq_stamp}"
         scene_dir = out_host / image_date[:4] / image_date
         scene_dir.mkdir(parents=True, exist_ok=True)
@@ -677,3 +681,93 @@ def test_setup_tool_stops_on_checksum_mismatch_and_missing_bundles(tmp_path: Pat
     empty = tmp_path / "empty"
     empty.mkdir()
     assert setup_tool.main(["--bundles", str(empty), "--ref-dir", str(tmp_path / "r2")]) == 2
+
+
+def test_new_map_folder_is_opened_for_the_engine_user(tmp_path):
+    """새로 만든 수체 지도 폴더는 다른 uid 의 탐지 컨테이너가 쓸 수 있어야 하고, 있던 폴더 권한은 그대로다."""
+    from backend.app.adapters.wbms_segmentation import _open_new_dir
+
+    kept = tmp_path / "wbms_runs"
+    kept.mkdir(mode=0o755)
+    kept.chmod(0o755)
+    made = _open_new_dir(kept / "wb_v2" / "2026")
+    assert made.is_dir()
+    assert (kept / "wb_v2").stat().st_mode & 0o777 == 0o777
+    assert made.stat().st_mode & 0o777 == 0o777
+    assert kept.stat().st_mode & 0o777 == 0o755
+    _open_new_dir(kept)
+    assert kept.stat().st_mode & 0o777 == 0o755
+
+
+# ── ① 전처리 설명 파일: v2 의 ② 가 요구하는 칸 ──────────────────────────────────────────────
+
+
+def _v2_required_meta_gaps(meta: dict) -> list[str]:
+    """v2 모듈의 필수 칸 검사(wbms_common.assert_meta_complete)와 같은 규칙으로 빈칸을 센다."""
+    entry = meta.get("Entry") or {}
+    values = {
+        "OrbitNumber": meta.get("OrbitNumber"), "OrbitDirection": meta.get("OrbitDirection"), "ImageDate": meta.get("ImageDate"),
+        "Scene_UL.x": (entry.get("Scene_UL") or {}).get("x"), "Scene_UL.y": (entry.get("Scene_UL") or {}).get("y"),
+        "Scene_Posting.x": (entry.get("Scene_Posting") or {}).get("x"), "Scene_Posting.y": (entry.get("Scene_Posting") or {}).get("y"),
+    }
+    return [key for key, value in values.items() if value is None or str(value).strip() in ("", "None")]
+
+
+def test_fill_pre_meta_fills_only_empty_fields_from_the_photo_grid(tmp_path: Path) -> None:
+    import rasterio
+
+    from backend.app.pipeline.steps import fill_pre_meta
+
+    photo = tmp_path / "pre.tif"
+    photo.write_bytes(_geotiff_bytes(tmp_path, "pre_meta_src.tif"))
+    with rasterio.open(photo) as src:
+        transform = src.transform
+    meta = {"ImageDate": "20260927", "Entry": {"date": "20260927"}}
+    assert fill_pre_meta(meta, photo) == ["OrbitNumber", "OrbitDirection", "Scene_UL", "Scene_Posting"]
+    assert _v2_required_meta_gaps(meta) == []
+    assert meta["OrbitNumber"] == "NA" and not meta["OrbitDirection"].startswith("NA"), "Umbra 는 방향 칸의 NA 를 빈칸으로 센다"
+    assert float(meta["Entry"]["Scene_UL"]["x"]) == transform.c and float(meta["Entry"]["Scene_UL"]["y"]) == transform.f
+    assert float(meta["Entry"]["Scene_Posting"]["x"]) == abs(transform.a)
+    assert float(meta["Entry"]["Scene_Posting"]["y"]) == abs(transform.e)
+
+    delivered = {
+        "OrbitNumber": "9034266", "OrbitDirection": "DESCENDING", "ImageDate": "20260927",
+        "Entry": {"Scene_UL": {"x": "357867.0", "y": "4043247.0"}, "Scene_Posting": {"x": "3.0", "y": "3.0"}},
+    }
+    kept = json.loads(json.dumps(delivered))
+    assert fill_pre_meta(kept, photo) == [] and kept == delivered, "값이 있는 설명 파일은 그대로 둔다"
+
+
+def test_pipeline_v2_uploaded_photo_gets_the_meta_fields_the_engine_requires(tmp_path: Path) -> None:
+    """사진만 올린 장면(설명 파일 없음)도 v2 탐지가 돌 수 있어야 한다 — 실물 모듈은 이 칸이 비면 실패로 끝낸다."""
+    client, runner, _settings = _app_v2(tmp_path)
+    response = client.post(
+        "/api/v1/scenes",
+        data={"region_id": REGION_ID, "sensor": "iceye", "image_date": "2020-04-16"},
+        files={"pre_file": ("pre.tif", _geotiff_bytes(tmp_path, "pre_only.tif"), "image/tiff")},
+    )
+    assert response.status_code == 202, response.text
+    payload = _wait(client, "20200416_ICEYE")
+    assert _steps(payload)["detect"]["status"] == "done", payload
+    assert len(runner.detect_pre_meta) == 1
+    assert _v2_required_meta_gaps(runner.detect_pre_meta[0]) == []
+
+
+def test_pipeline_v2_completes_a_sidecar_left_by_the_old_engine(tmp_path: Path) -> None:
+    """옛 판으로 받은 장면을 v2 로 다시 넣으면 남아 있던 설명 파일(궤도·격자 칸 없음)을 채워서 쓴다."""
+    client, runner, settings = _app_v2(tmp_path)
+    work = tmp_path / "user" / REGION_ID / "uploads" / "20200416_ICEYE"
+    work.mkdir(parents=True)
+    old = {"Document": "PreprocessedImage", "ImageDate": "20200416", "Entry": {"date": "20200416", "AcquisitionDateTime": "2020-04-16T00:00:00Z"}}
+    (work / "Pre_Busan_ICEYE_20200416T000000_meta.json").write_text(json.dumps(old), encoding="utf-8")
+    response = client.post(
+        "/api/v1/scenes",
+        data={"region_id": REGION_ID, "sensor": "iceye", "image_date": "2020-04-16"},
+        files={"pre_file": ("pre.tif", _geotiff_bytes(tmp_path, "pre_again.tif"), "image/tiff")},
+    )
+    assert response.status_code == 202, response.text
+    payload = _wait(client, "20200416_ICEYE")
+    assert _steps(payload)["detect"]["status"] == "done", payload
+    seen = runner.detect_pre_meta[0]
+    assert _v2_required_meta_gaps(seen) == []
+    assert seen["Entry"]["AcquisitionDateTime"] == "2020-04-16T00:00:00Z", "있던 값은 그대로"

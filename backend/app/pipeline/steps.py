@@ -260,6 +260,50 @@ def write_json(path: Path, payload: Any) -> None:
     tmp.replace(path)
 
 
+PRE_META_ORBIT_NUMBER_UNKNOWN = "NA"  # 모듈이 '없음'으로 받는 값(wbms_common.META_NA)
+PRE_META_ORBIT_DIRECTION_UNKNOWN = "UNKNOWN"
+
+
+def fill_pre_meta(meta: dict[str, Any], pre_tif: Path) -> list[str]:
+    """① 전처리 설명 파일에서 v2 의 ② 가 요구하는 칸이 비어 있으면 채우고, 채운 칸 이름을 돌려준다.
+
+    v2 의 detect_water 는 산출 메타의 OrbitNumber · OrbitDirection · Scene_UL · Scene_Posting 이 비면 탐지를 다 돌린
+    뒤 실패로 끝낸다(값은 ① 설명 파일에서 그대로 물려받는다). 사진만 올린 장면에는 이 칸이 없다 — 격자 칸은
+    사진의 좌표 변환에서 읽어 적고, 궤도는 사진만으로 알 수 없어 '모름'으로 적는다(계산에는 쓰이지 않는 칸).
+    이미 값이 있는 칸은 건드리지 않는다.
+    """
+
+    def empty(value: Any) -> bool:
+        return value is None or str(value).strip() in ("", "None")
+
+    filled: list[str] = []
+    for key, unknown in (("OrbitNumber", PRE_META_ORBIT_NUMBER_UNKNOWN), ("OrbitDirection", PRE_META_ORBIT_DIRECTION_UNKNOWN)):
+        if empty(meta.get(key)):
+            meta[key] = unknown
+            filled.append(key)
+    entry = meta.get("Entry") if isinstance(meta.get("Entry"), dict) else None
+    grid_keys = ("Scene_UL", "Scene_Posting")
+    missing = [
+        key for key in grid_keys
+        if entry is None or not isinstance(entry.get(key), dict) or any(empty(entry[key].get(axis)) for axis in ("x", "y"))
+    ]
+    if missing:
+        import rasterio  # 지연 import
+
+        with rasterio.open(pre_tif) as src:
+            transform = src.transform
+        values = {
+            "Scene_UL": {"x": str(float(transform.c)), "y": str(float(transform.f))},
+            "Scene_Posting": {"x": str(abs(float(transform.a))), "y": str(abs(float(transform.e)))},
+        }
+        if entry is None:
+            entry = meta["Entry"] = {}
+        for key in missing:
+            entry[key] = values[key]
+            filled.append(key)
+    return filled
+
+
 def generate_mask3_from_pre(pre_tif: Path, target: Path) -> Path:
     """① 전처리 영상의 유효 범위로 3-class 마스크를 만든다 — 같은 격자(transform·CRS·크기)의 uint8 GeoTIFF.
 
@@ -777,6 +821,8 @@ class ScenePipelineRunner:
                 },
             }
             write_json(sidecar, meta)
+        if self._is_v2() and (record.get("options") or {}).get("detect", True) and not internal.get("mask_source"):
+            pre_tif, sidecar = self._complete_pre_meta(pre_tif, sidecar, work_dir / f"{stem}.tif")
         mask = Path(internal["mask_source"]) if internal.get("mask_source") else None
         if mask is not None and not mask.is_file():
             raise FileNotFoundError(f"마스크 파일이 없음: {mask}")
@@ -960,6 +1006,24 @@ class ScenePipelineRunner:
             return catalog.module_sensor(key), catalog.module_name(key)
         except (AttributeError, KeyError):
             return key or str(record["sensor"]).lower(), str(record["sensor"])
+
+    def _complete_pre_meta(self, pre_tif: Path, sidecar: Path, work_copy: Path) -> tuple[Path, Path]:
+        """v2 탐지에 넘길 전처리 설명 파일의 빈칸을 채운다 — (쓸 사진, 쓸 설명 파일).
+
+        옛 판으로 받은 장면이나 사진만 올린 장면의 설명 파일에는 v2 가 요구하는 칸이 없다(fill_pre_meta). 설명 파일이
+        읽기 전용 자리(서버 경로로 넣은 인수 폴더 등)에 있으면 사진을 작업 폴더로 이어 붙이고 거기에 쓴다.
+        """
+
+        meta = self._read_json(sidecar)
+        if not fill_pre_meta(meta, pre_tif):
+            return pre_tif, sidecar
+        try:
+            write_json(sidecar, meta)
+        except OSError:
+            pre_tif = link_or_copy(pre_tif, work_copy)
+            sidecar = pre_tif.with_name(pre_tif.stem + "_meta.json")
+            write_json(sidecar, meta)
+        return pre_tif, sidecar
 
     def _pixel_m(self, record: dict[str, Any]) -> float:
         """이 센서의 ① 전처리 영상 기준 화소 크기(m) — 카탈로그에 없으면 3 m."""

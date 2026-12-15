@@ -60,6 +60,24 @@ def cpu_fallback_command(command: list[str]) -> list[str]:
     return out
 
 
+def _open_new_dir(path: Path) -> Path:
+    """수체 지도 폴더가 없으면 만들고, 새로 만든 폴더는 누구나 쓸 수 있게 연다.
+
+    API 컨테이너는 root 로 돌아 새 폴더가 root 소유가 되는데, 탐지 컨테이너는 RUN_AS(보통 1000:1000)로 돌아
+    그 안에 산출물을 쓰지 못한다. 엔진을 바꿔 산출 폴더가 처음 생기는 경우(v2 의 wb_v2)에 걸린다.
+    이미 있던 폴더의 권한은 건드리지 않는다.
+    """
+
+    missing = [p for p in (path, *path.parents) if not p.exists()]
+    path.mkdir(parents=True, exist_ok=True)
+    for made in missing:
+        try:
+            made.chmod(0o777)
+        except OSError:
+            pass
+    return path
+
+
 class WbmsInputError(ValueError):
     """Request cannot be executed as given (maps to HTTP 422)."""
 
@@ -461,7 +479,7 @@ class WbmsSegmentationJobAdapter:
         }
 
     def build_command(self, scene: dict[str, Any]) -> list[str]:
-        self.settings.wb_output_dir.mkdir(parents=True, exist_ok=True)
+        _open_new_dir(self.settings.wb_output_dir)
         device, gpu_warning = resolve_gpu_device(
             self.settings.gpu_mode, self.settings.gpu_min_free_mib
         )
