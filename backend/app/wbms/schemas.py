@@ -198,3 +198,9 @@ class WbmsStatusResponse(BaseModel):
     jobs_dir: str
     wb_output_dir: str
     cached_scenes: list[dict[str, Any]] = Field(default_factory=list)
+    # 엔진 세대(legacy = 0.13 계열, v2 = 2026-12 전달판)와 v2 기준 폴더(지형·모델·마스크) 상태
+    engine: str = "legacy"
+    v2_ref_dir: str | None = None
+    v2_ref_available: bool | None = None
+    v2_ref_problems: list[str] = Field(default_factory=list)
+    level_correction: str = "fusion-lstm"

@@ -7,6 +7,9 @@
 한계: 컨테이너 이미지 안의 ``wbms_common.py`` 도 같은 키 목록을 갖고 있어, 카탈로그에
 추가한 값이 실제로 돌려면 컨테이너 쪽도 맞춰야 한다. 카탈로그는 백엔드가 요청을
 검증하고 경로를 조립하는 단일 근거이지 컨테이너를 대신하지 않는다.
+
+엔진 세대(config.detect_engine)에 따라 달라지는 값은 같은 파일의 ``engines.<세대>`` 가 위 표에 덧씌운다
+— v2 는 Umbra 전용 모델·0.5 m 화소, 지점 목록, ④ 게이트 묶음을 바꾼다. legacy 는 덧씌움이 없다.
 """
 
 from __future__ import annotations
@@ -17,7 +20,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .config import DEFAULT_IMAGE, ENGINE_LEGACY, detect_engine
+
 DEFAULT_CATALOG_PATH = Path(__file__).resolve().parent / "catalog.json"
+DEFAULT_PIXEL_M = 3.0  # ① 전처리 영상의 기준 화소 — 센서 프로파일에 pixel_m 이 없으면 이 값
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,9 +31,10 @@ class WbmsCatalog:
     sensors: dict[str, dict[str, Any]]
     testbeds: dict[str, dict[str, Any]]
     source: Path = field(default=DEFAULT_CATALOG_PATH)
+    engine: str = ENGINE_LEGACY
 
     @classmethod
-    def load(cls, path: Path | None = None) -> WbmsCatalog:
+    def load(cls, path: Path | None = None, engine: str | None = None) -> WbmsCatalog:
         raw = os.getenv("BACKEND_WBMS_CATALOG_JSON", "").strip()
         target = path or (Path(raw).resolve() if raw else DEFAULT_CATALOG_PATH)
         payload = json.loads(target.read_text(encoding="utf-8"))
@@ -35,6 +42,12 @@ class WbmsCatalog:
         testbeds = {str(k).lower(): dict(v) for k, v in (payload.get("testbeds") or {}).items()}
         if not sensors or not testbeds:
             raise ValueError(f"WBMS 카탈로그에 sensors/testbeds 가 비어 있습니다: {target}")
+        engine_key = str(engine or ENGINE_LEGACY).lower()
+        overlay = (payload.get("engines") or {}).get(engine_key) or {}
+        # 엔진 세대별 덧씌움 — 표에 이미 있는 센서·테스트베드의 값만 바꾼다(모르는 키는 새로 만든다)
+        for table, extra in ((sensors, overlay.get("sensors")), (testbeds, overlay.get("testbeds"))):
+            for key, patch in (extra or {}).items():
+                table.setdefault(str(key).lower(), {}).update(dict(patch))
         for key, profile in sensors.items():
             for required in ("name", "type", "weights", "pre_dirs"):
                 if required not in profile:
@@ -53,7 +66,7 @@ class WbmsCatalog:
         for key, profile in testbeds.items():
             profile.setdefault("code", key.capitalize())
             profile.setdefault("mask_template", "Masks/Img_DEM_3class_utm/{testbed}_{image_date}_mask3_utm.tif")
-        return cls(sensors=sensors, testbeds=testbeds, source=target)
+        return cls(sensors=sensors, testbeds=testbeds, source=target, engine=engine_key)
 
     @property
     def tb_codes(self) -> dict[str, str]:
@@ -110,6 +123,54 @@ class WbmsCatalog:
                 return key
         return None
 
+    def pixel_m(self, key: str) -> float:
+        """① 전처리 영상의 기준 화소 크기(m). 기본 3 m, v2 Umbra 는 0.5 m."""
+
+        try:
+            return float(self.sensor(key).get("pixel_m") or DEFAULT_PIXEL_M)
+        except (KeyError, TypeError, ValueError):
+            return DEFAULT_PIXEL_M
+
+    def stations_for(self, testbed: str, sensor: str | None = None) -> list[str]:
+        """③ 을 돌릴 지점 — 테스트베드 지점 목록을, 센서가 지점을 좁혀 두었으면(sensors.<키>.stations.<테스트베드>) 그 안에서."""
+
+        try:
+            stations = [str(s) for s in (self.testbed(testbed).get("stations") or [])]
+        except KeyError:
+            return []
+        if sensor is None:
+            return stations
+        try:
+            narrowed = (self.sensor(sensor).get("stations") or {}).get(str(testbed).lower())
+        except KeyError:
+            return stations
+        if narrowed is None:
+            return stations
+        allowed = {str(s) for s in narrowed}
+        return [s for s in stations if s in allowed]
+
+    def gate_group(self, testbed: str, sensor: str) -> list[str]:
+        """④ 게이트를 이 센서와 함께 돌리는 센서 키 묶음. 묶음 표가 없거나 센서가 어디에도 없으면 자기 혼자."""
+
+        key = str(sensor).lower()
+        try:
+            groups = self.testbed(testbed).get("gate_groups") or []
+        except KeyError:
+            groups = []
+        for group in groups:
+            members = [str(item).lower() for item in group]
+            if key in members:
+                return members
+        return [key]
+
+    def gate_excluded(self, testbed: str) -> list[str]:
+        """면적만 쓰는 장면의 수체 지도 이름 꼴(fnmatch) — ③ 수위를 내지 않고 ④ 이력에도 넣지 않는다."""
+
+        try:
+            return [str(item) for item in (self.testbed(testbed).get("gate_exclude") or [])]
+        except KeyError:
+            return []
+
     def supports(self, sensor: str, testbed: str) -> bool:
         try:
             return str(testbed).lower() in self.sensor(sensor)["pre_dirs"]
@@ -121,6 +182,7 @@ class WbmsCatalog:
 
         return {
             "source": str(self.source),
+            "engine": self.engine,
             "sensors": {
                 key: {
                     "name": p["name"],
@@ -130,6 +192,7 @@ class WbmsCatalog:
                     "needs_mask": bool(p.get("needs_mask")),
                     "module_sensor": p["module_sensor"],
                     "file_label": p["file_label"],
+                    "pixel_m": float(p.get("pixel_m") or DEFAULT_PIXEL_M),
                     "description_ko": p.get("description_ko", ""),
                 }
                 for key, p in self.sensors.items()
@@ -147,11 +210,13 @@ class WbmsCatalog:
         }
 
 
-_DEFAULT: WbmsCatalog | None = None
+_DEFAULTS: dict[str, WbmsCatalog] = {}
 
 
-def default_catalog() -> WbmsCatalog:
-    global _DEFAULT
-    if _DEFAULT is None:
-        _DEFAULT = WbmsCatalog.load()
-    return _DEFAULT
+def default_catalog(engine: str | None = None) -> WbmsCatalog:
+    """엔진 세대별 기본 카탈로그(한 번만 읽는다). 세대를 주지 않으면 환경변수(BACKEND_WBMS_IMAGE·ENGINE)로 정한다."""
+
+    key = str(engine or detect_engine(os.getenv("BACKEND_WBMS_IMAGE", DEFAULT_IMAGE), os.getenv("BACKEND_WBMS_ENGINE"))).lower()
+    if key not in _DEFAULTS:
+        _DEFAULTS[key] = WbmsCatalog.load(engine=key)
+    return _DEFAULTS[key]

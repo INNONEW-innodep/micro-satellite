@@ -13,6 +13,12 @@ from .base import (
     SegmenterInfo,
 )
 
+V2_INPUT_CONTRACT_KO = (
+    "Pre_<TB>_<Sensor>_<yyyymmdd>T*.tif 와 같은 이름의 _meta.json 사이드카(input_path 로 임의 경로를 준다). "
+    "SAR 는 3-class 마스크 필수 — v2 기준 폴더의 03_mask/<testbed>_<date>_mask3_utm.tif 또는 요청의 mask_tif. "
+    "Umbra 는 0.5 m 전처리 영상을 받는다. 모델·지형은 v2 기준 폴더(model/, 03_dem/)에서 읽는다."
+)
+
 
 class WbmsDockerSegmenter(SegmentationAdapter):
     def __init__(self, job_adapter: WbmsSegmentationJobAdapter) -> None:
@@ -26,6 +32,7 @@ class WbmsDockerSegmenter(SegmentationAdapter):
             description=(
                 "WBMS_SAR_ICEYE.h5(U-Net+ASPP) / WBMS_Optic_PlanetScope.h5(Attention U-Net)를 "
                 f"컨테이너 {self._jobs.settings.docker_image} 로 실행한다. 호스트 docker CLI 필요."
+                + (" v2 엔진: Umbra 는 0.5 m 전용 모델로 돈다." if getattr(self._jobs.settings, "is_v2", False) else "")
             ),
             version=str(self._jobs.settings.docker_image),
             execution="docker",
@@ -36,6 +43,7 @@ class WbmsDockerSegmenter(SegmentationAdapter):
     def capabilities(self) -> dict[str, Any]:
         settings = self._jobs.settings
         payload = self._jobs.catalog.capabilities()
+        v2 = bool(getattr(settings, "is_v2", False))
         payload.update(
             {
                 "docker_image": settings.docker_image,
@@ -46,13 +54,16 @@ class WbmsDockerSegmenter(SegmentationAdapter):
                     for key, profile in self._jobs.catalog.sensors.items()
                 },
                 "gpu_mode": settings.gpu_mode,
-                "input_contract_ko": (
+                "input_contract_ko": V2_INPUT_CONTRACT_KO if v2 else (
                     "05_l1_pre/<pre_dir>/<yyyy>/<yyyymmdd>/Pre_<TB>_<Sensor>_<yyyymmdd>T*.tif 와 같은 이름의 "
                     "_meta.json 사이드카. SAR 는 06_aux/Masks/Img_DEM_3class_utm/<testbed>_<date>_mask3_utm.tif 필수. "
                     "input_path 를 주면 임의 경로의 Pre tif 도 받는다(사이드카는 여전히 필요)."
                 ),
             }
         )
+        if v2:
+            payload["v2_ref_dir"] = str(settings.v2_ref_dir)
+            payload["v2_ref_problems"] = settings.v2_ref_problems()
         return payload
 
     def supports(self, sensor: str, testbed: str) -> bool:

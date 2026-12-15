@@ -62,5 +62,62 @@
         "bangsuro"
       ]
     }
+  },
+  "engines": {
+    "v2": {
+      "note_ko": "엔진이 v2(wbms:v2 = 0.24, 2026-12-14 전달판)일 때 위 표에 덧씌우는 값. Umbra 는 0.5 m 전용 모델로 돌고(--sensor umbra, 산출물 이름 WB_<TB>_Umbra_*), 3-class 마스크는 v2 기준 폴더의 03_mask 에서 찾는다. stations 는 ③ 이 받는 지점, gate_groups 는 ④ 게이트를 함께 돌리는 센서 묶음(대청은 PlanetScope 와 Umbra 를 따로 돌린다), gate_exclude 는 면적만 쓰는 장면의 수체 지도 이름 꼴이다(③ 수위도 내지 않고 ④ 이력에도 넣지 않는다). 센서의 stations 는 그 센서로 수위를 낼 수 있는 지점만 좁힌다(Umbra 는 조정지댐만). 센서의 lsmap 이 true 면 ③ 이 전처리 영상 옆의 레이오버·그림자 지도(<전처리 이름>_lsmap.tif)로 가림 화소를 뺀다.",
+      "sensors": {
+        "iceye": {
+          "lsmap": true
+        },
+        "umbra": {
+          "module_sensor": "umbra",
+          "weights": "Umbra_AUG_AttnUnet_class_iou_max_notestsample_v3.h5",
+          "pixel_m": 0.5,
+          "stations": {
+            "dcd": [
+              "jojeongji"
+            ]
+          },
+          "description_ko": "Umbra X-band SAR 스포트라이트(γ⁰ dB 1밴드, 0.5 m, EPSG:32652). v2 는 Umbra 전용 모델과 0.5 m 지형으로 돈다. 3-class 마스크가 필수이며, 없으면 영상 유효 범위로 생성한다. 수위는 조정지댐 지점만 낸다."
+        }
+      },
+      "testbeds": {
+        "busan": {
+          "mask_template": "03_mask/{testbed}_{image_date}_mask3_utm.tif",
+          "stations": [
+            "gimhae",
+            "yangsan",
+            "hupo",
+            "jeongcheon",
+            "hagueon_in"
+          ],
+          "gate_groups": [
+            [
+              "iceye",
+              "planet"
+            ]
+          ]
+        },
+        "dcd": {
+          "mask_template": "03_mask/{testbed}_{image_date}_mask3_utm.tif",
+          "stations": [
+            "daecheong",
+            "jojeongji"
+          ],
+          "gate_groups": [
+            [
+              "planet"
+            ],
+            [
+              "umbra"
+            ]
+          ],
+          "gate_exclude": [
+            "WB_DCD_Umbra_20260925T*"
+          ]
+        }
+      }
+    }
   }
 }

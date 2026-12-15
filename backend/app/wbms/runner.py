@@ -33,6 +33,7 @@ _PATH_MAP: tuple[Path, Path] | None = None  # (container_root, host_root)
 _GPU_PROBE: tuple[str, str] = (DEFAULT_DOCKER_BIN, DEFAULT_IMAGE)  # (docker_bin, image)
 
 _RUN_AS_RE = re.compile(r"^\d+:\d+$")
+_RUNTIME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _NVIDIA_SMI_QUERY = ["--query-gpu=memory.free", "--format=csv,noheader,nounits"]
 
 
@@ -95,6 +96,22 @@ def run_as_user(override: str | None = None) -> str | None:
         log.warning("BACKEND_RUN_AS 형식이 잘못됨(uid:gid 여야 함): %r — 프로세스 uid:gid 사용", raw)
     if hasattr(os, "getuid"):
         return f"{os.getuid()}:{os.getgid()}"
+    return None
+
+
+def cpu_runtime(override: str | None = None) -> str | None:
+    """CPU 로 돌릴 때 ``docker run --runtime`` 에 줄 값(BACKEND_WBMS_CPU_RUNTIME, 예: ``runc``). 기본은 없음.
+
+    docker 기본 런타임이 nvidia 인 서버에서 드라이버와 라이브러리 판이 어긋나면 GPU 를 쓰지 않는 실행까지
+    컨테이너가 뜨지 못한다(nvml error: driver/library version mismatch). 그런 서버는 이 값을 ``runc`` 로 두면
+    CPU 실행은 기본 런타임을 비켜 간다. GPU 실행(--gpus)에는 붙이지 않는다.
+    """
+    raw = (os.getenv("BACKEND_WBMS_CPU_RUNTIME", "") if override is None else override).strip()
+    if not raw:
+        return None
+    if _RUNTIME_RE.match(raw):
+        return raw
+    log.warning("BACKEND_WBMS_CPU_RUNTIME 형식이 잘못됨: %r — 무시", raw)
     return None
 
 
@@ -256,6 +273,7 @@ def docker_prefix(
     translate_host_path() 로 호스트 경로로 바꾼다. 생략하면 set_path_map() 값(즉
     BACKEND_HOST_ROOT/BACKEND_CONTAINER_ROOT), 그것도 없으면 변환 없음.
     ``run_as`` 는 --user 값(생략 시 BACKEND_RUN_AS → 프로세스 uid:gid, run_as_user() 참고).
+    CPU 실행에는 BACKEND_WBMS_CPU_RUNTIME 이 있으면 ``--runtime`` 을 붙인다(cpu_runtime() 참고).
     """
 
     argv = [docker_bin, "run", "--rm"]
@@ -263,6 +281,10 @@ def docker_prefix(
         argv += ["--gpus", "device=0",
                  "-e", "TF_FORCE_GPU_ALLOW_GROWTH=true",
                  "-e", "TF_GPU_ALLOCATOR=cuda_malloc_async"]
+    else:
+        runtime = cpu_runtime()
+        if runtime:
+            argv += ["--runtime", runtime]
     user = run_as_user(run_as)
     if user:
         argv += ["--user", user]

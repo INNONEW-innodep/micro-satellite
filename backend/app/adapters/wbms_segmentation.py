@@ -16,10 +16,13 @@ from ..wbms.jobs import FileJobStore, utc_now
 from ..wbms.runner import (
     CONTAINER_MODULE_DIR,
     DockerRunner,
+    cpu_runtime,
     docker_prefix,
     resolve_gpu_device,
     summarize_failure,
 )
+
+V2_SETUP_HINT = "scripts/wbms_v2_setup.py 로 전달 묶음에서 기준 폴더를 만든다"
 
 # 센서·테스트베드 표는 wbms/catalog.json 이 단일 근거다. 모듈 상수는 하위 호환용
 # 별칭이며 같은 객체를 가리킨다.
@@ -29,7 +32,10 @@ SENSORS: dict[str, dict[str, Any]] = _CATALOG.sensors
 
 
 def cpu_fallback_command(command: list[str]) -> list[str]:
-    """GPU 용 docker 명령을 CPU 용으로 바꾼다 — ``--gpus device=0`` 과 TF GPU 환경변수 두 쌍을 빼고 ``--gpu gpu`` → ``--gpu cpu``."""
+    """GPU 용 docker 명령을 CPU 용으로 바꾼다 — ``--gpus device=0`` 과 TF GPU 환경변수 두 쌍을 빼고 ``--gpu gpu`` → ``--gpu cpu``.
+
+    BACKEND_WBMS_CPU_RUNTIME 이 있으면 ``--rm`` 뒤에 ``--runtime`` 을 넣는다(docker_prefix 의 CPU 실행과 같게).
+    """
 
     out: list[str] = []
     skip = 0
@@ -47,6 +53,10 @@ def cpu_fallback_command(command: list[str]) -> list[str]:
     for i in range(len(out) - 1):
         if out[i] == "--gpu" and out[i + 1] == "gpu":
             out[i + 1] = "cpu"
+    runtime = cpu_runtime()
+    if runtime and "--runtime" not in out and "--rm" in out:
+        at = out.index("--rm") + 1
+        out[at:at] = ["--runtime", runtime]
     return out
 
 
@@ -80,7 +90,7 @@ class WbmsSegmentationJobAdapter:
         self.settings = settings
         self.runner = runner
         self.jobs = job_store or FileJobStore(settings.jobs_dir)
-        self.catalog = catalog or default_catalog()
+        self.catalog = catalog or default_catalog(getattr(settings, "engine", None))
         # 연계 로그 발신기 — URL 이 비면 no-op. 테스트는 인스턴스를 바꿔 끼운다.
         self.liaison = LiaisonLogger(
             settings.liaison_log_url,
@@ -279,10 +289,10 @@ class WbmsSegmentationJobAdapter:
         mask_rel = str(self.catalog.testbed(testbed)["mask_template"]).format(
             testbed=str(testbed).lower(), image_date=image_date
         )
-        return self.settings.aux_dir / mask_rel
+        return self.settings.mask_root / mask_rel
 
     def nearest_mask3(self, testbed: str, image_date: str) -> Path | None:
-        """``image_date`` 에 날짜가 가장 가까운, 실제로 있는 3-class 마스크(aux_dir 아래). 없으면 None.
+        """``image_date`` 에 날짜가 가장 가까운, 실제로 있는 3-class 마스크(mask_root 아래). 없으면 None.
 
         3-class 마스크(바다·내륙수·육지)는 지형 분류라 날짜 간 변화가 거의 없다. 새 촬영일의
         전용 마스크가 아직 없을 때 파이프라인이 인접 날짜 것을 대신 쓰기 위한 탐색이다 — 같은 날짜
@@ -300,8 +310,9 @@ class WbmsSegmentationJobAdapter:
             return None
         prefix, _, suffix = pattern.partition("*")
         best: tuple[int, str, Path] | None = None
-        for candidate in sorted(self.settings.aux_dir.glob(pattern)):
-            rel = candidate.relative_to(self.settings.aux_dir).as_posix()
+        mask_root = self.settings.mask_root
+        for candidate in sorted(mask_root.glob(pattern)):
+            rel = candidate.relative_to(mask_root).as_posix()
             if not (rel.startswith(prefix) and rel.endswith(suffix)):
                 continue
             digits = rel[len(prefix): len(rel) - len(suffix)] if suffix else rel[len(prefix):]
@@ -330,9 +341,16 @@ class WbmsSegmentationJobAdapter:
             raise WbmsInputError(
                 f"sensor {sensor!r} has no delivered scenes for testbed {testbed!r}"
             )
-        # ① 파일명의 센서 라벨(ICEYE·PlanetScope·UMBRA) — 표시명과 다를 수 있다(Umbra)
+        # ① 파일명의 센서 라벨(ICEYE·PlanetScope·UMBRA) — 표시명과 다를 수 있다(Umbra). v2 전달 묶음은 표시명
+        # (Pre_DCD_Umbra_*)을 쓰므로 둘 다 찾는다.
         label = str(profile.get("file_label") or profile["name"])
+        labels = list(dict.fromkeys([label, str(profile["name"])]))
         warnings: list[str] = []
+        v2 = bool(getattr(self.settings, "is_v2", False))
+        if v2:
+            problems = self.settings.v2_ref_problems()
+            if problems:
+                raise WbmsInputError("v2 기준 폴더가 갖춰지지 않음 — " + " / ".join(problems) + f" ({V2_SETUP_HINT})")
 
         if input_tif:
             input_host = Path(input_tif).resolve()
@@ -342,10 +360,11 @@ class WbmsSegmentationJobAdapter:
             scene_dir = (
                 self.settings.l1_pre_dir / pre_dir_name / image_date[:4] / image_date
             )
-            candidates = sorted(
-                list(scene_dir.glob(f"Pre_*_{label}_{image_date}T*.tif"))
-                + list(scene_dir.glob(f"Pre_*_{label}_{image_date}.tif"))
-            )
+            candidates = sorted({
+                path
+                for name in labels
+                for path in (*scene_dir.glob(f"Pre_*_{name}_{image_date}T*.tif"), *scene_dir.glob(f"Pre_*_{name}_{image_date}.tif"))
+            })
             candidates = [c for c in candidates if not c.name.endswith("_lsmap.tif")]
             if not candidates:
                 raise WbmsInputError(
@@ -360,13 +379,27 @@ class WbmsSegmentationJobAdapter:
                 "acquisition stamp from the upstream meta and fails without it (X-12)"
             )
 
-        mounts: list[tuple[Path, str, bool]] = [
-            (self.settings.handover_dir, "/data", True),
-            (self.settings.model_dir, "/model", True),
-            (self.settings.aux_dir, "/aux", True),
-            (self.settings.wb_output_dir, "/out", False),
-        ]
+        if v2:
+            # v2 설치 안내서의 붙임 꼴 — 기준 폴더가 /bundle(지형 03_dem · 마스크 03_mask), 그 안의 model 이 /model.
+            # ② 는 --weights 만 받고 지형은 쓰지 않지만 ③ · ④ 와 같은 꼴로 붙여 둔다. 옛 인수 패키지는 있을 때만 붙인다.
+            mounts: list[tuple[Path, str, bool]] = [
+                (self.settings.v2_ref_dir, "/bundle", True),
+                (self.settings.model_dir, "/model", True),
+                (self.settings.wb_output_dir, "/out", False),
+            ]
+            if self.settings.handover_dir.is_dir():
+                mounts.append((self.settings.handover_dir, "/data", True))
+        else:
+            mounts = [
+                (self.settings.handover_dir, "/data", True),
+                (self.settings.model_dir, "/model", True),
+                (self.settings.aux_dir, "/aux", True),
+                (self.settings.wb_output_dir, "/out", False),
+            ]
+        mounted_data = any(container == "/data" for _host, container, _ro in mounts)
         try:
+            if not mounted_data:
+                raise ValueError("handover not mounted")
             relative = input_host.relative_to(self.settings.handover_dir)
             input_container = f"/data/{relative.as_posix()}"
         except ValueError:
@@ -379,18 +412,20 @@ class WbmsSegmentationJobAdapter:
 
         weights_host = self.settings.model_dir / profile["weights"]
         if not weights_host.is_file():
-            raise WbmsInputError(f"model weights missing: {weights_host}")
+            raise WbmsInputError(f"model weights missing: {weights_host}" + (f" ({V2_SETUP_HINT})" if v2 else ""))
+        mask_root = self.settings.mask_root
+        mask_mount = self.settings.mask_mount
 
         mask_container: str | None = None
         if profile["needs_mask"] and mask_tif:
             # 호출자가 고른 3-class 마스크(예: 날짜별 마스크가 없어 인접 날짜 것을 대신 쓰는 파이프라인).
-            # aux 안에 있으면 /aux 경로 그대로, 밖이면 그 디렉터리를 읽기전용으로 따로 붙인다.
+            # 마스크 기준 폴더(legacy /aux · v2 /bundle) 안에 있으면 그 경로 그대로, 밖이면 그 디렉터리를 읽기전용으로 따로 붙인다.
             mask_host = Path(mask_tif).expanduser().resolve()
             if not mask_host.is_file():
                 raise WbmsInputError(f"mask_tif not found: {mask_host}")
             try:
-                mask_rel_path = mask_host.relative_to(self.settings.aux_dir.resolve())
-                mask_container = f"/aux/{mask_rel_path.as_posix()}"
+                mask_rel_path = mask_host.relative_to(mask_root.resolve())
+                mask_container = f"{mask_mount}/{mask_rel_path.as_posix()}"
             except ValueError:
                 mounts.append((mask_host.parent, "/mask3", True))
                 mask_container = f"/mask3/{mask_host.name}"
@@ -402,13 +437,13 @@ class WbmsSegmentationJobAdapter:
             mask_rel = str(self.catalog.testbed(testbed)["mask_template"]).format(
                 testbed=testbed, image_date=image_date
             )
-            mask_host = self.settings.aux_dir / mask_rel
+            mask_host = mask_root / mask_rel
             if not mask_host.is_file():
                 raise WbmsInputError(
                     f"3-class mask required for SAR but missing: {mask_host} — "
                     "detect_water fails legitimately without it (sea vs water)"
                 )
-            mask_container = f"/aux/{mask_rel}"
+            mask_container = f"{mask_mount}/{mask_rel}"
 
         return {
             "sensor": sensor,

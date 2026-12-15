@@ -49,6 +49,8 @@ async def wbms_status(request: Request) -> WbmsStatusResponse:
         adapter.runner.image_available, settings.docker_image
     )
     cached = await run_in_threadpool(adapter.list_cached)
+    v2 = bool(getattr(settings, "is_v2", False))
+    v2_problems = settings.v2_ref_problems() if v2 else []
     return WbmsStatusResponse(
         docker_image=settings.docker_image,
         image_available=image_available,
@@ -64,6 +66,11 @@ async def wbms_status(request: Request) -> WbmsStatusResponse:
         jobs_dir=str(settings.jobs_dir),
         wb_output_dir=str(settings.wb_output_dir),
         cached_scenes=cached,
+        engine=str(getattr(settings, "engine", "legacy")),
+        v2_ref_dir=str(settings.v2_ref_dir) if v2 else None,
+        v2_ref_available=(not v2_problems) if v2 else None,
+        v2_ref_problems=v2_problems,
+        level_correction="gate" if v2 else "fusion-lstm",
     )
 
 
@@ -284,6 +291,15 @@ async def create_fusion_correction(
     payload: WbmsFusionRequest, request: Request
 ) -> WbmsFusionResponse:
     adapter = _fusion(request)
+    if getattr(adapter.settings, "is_v2", False):
+        # v2 의 ④ 는 기상 입력 LSTM 이 아니라 게이트 보정이다 — 장면 파이프라인의 수위 단계가 함께 돌린다
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "이 서버의 탐지 엔진은 WBMS v2 다. v2 의 수위 보정(④)은 융합 LSTM 이 아니라 게이트 보정이라 이 경로로 돌지 않는다. "
+                "장면을 파이프라인(POST /scenes)에 넣으면 수위 단계에서 보정 수위가 함께 나온다."
+            ),
+        )
     body = payload.model_dump()
     try:
         result = await run_in_threadpool(adapter.correct, body)
