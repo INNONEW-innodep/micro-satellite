@@ -372,6 +372,33 @@ compose(`docker-compose.yml`, 설치 패키지는 `packaging/docker-compose.yml`
   "no COMPLETE WB_*_qc.json" 으로 `failed` 처리한다. 재탐지하려면 그 날짜 디렉터리를 비우거나 어댑터가 `--force` 를
   전달하게 고쳐야 한다(`scripts/wbms_chain_runner.py` 는 이미 전달한다).
 
+### 탐지 엔진을 WBMS v2 로 (2026-12-15 전환)
+
+공개 인스턴스(`~/ssteam/watercast`)는 2026-12-15 부터 `wbms:v2`(= `wbms:0.24`, 서울시립대 2026-12-14 전달판)로 돈다.
+저장소 기본값은 `wbms:0.13` 그대로이고, 서버 `.env` 의 `WBMS_IMAGE=wbms:v2` 한 줄이 엔진을 고른다. 재배포는 `.env` 를
+건드리지 않으므로 설정이 유지된다.
+
+- 서버에 놓인 것: 이미지 `wbms:v2`·`wbms:0.24`(같은 id), 기준 폴더 `data/wbms_v2/`(5.0 GB), ④ 이력
+  `data/wbms_runs/wb_v2/`(전달 수체 지도 19장). `wbms:0.13` 이미지도 그대로 있다.
+- 확인: `curl -s http://127.0.0.1:18000/api/v1/wbms/status` 에서 `docker_image: wbms:v2`, `engine: v2`,
+  `v2_ref_available: true`, `level_correction: gate`.
+- 되돌리기: `.env` 에서 `WBMS_IMAGE` 줄을 지우고 `docker compose up -d`.
+- 다시 놓아야 할 때의 원본: `/mnt/disk1/packages/watercast_pkg/.wbms_v2_source_20261214/`(이미지 zip, 기준 폴더 tar,
+  이력 tar 와 체크섬). 하위 폴더라 받기 링크로는 나가지 않는다. 풀어 놓는 법은 `backend/README.md` "WBMS v2 엔진" 절.
+- 바뀌지 않는 것: 이미 등록된 장면 기록(0.13 산출 그대로 — 같은 이름으로 다시 넣어야 v2 산출이 된다), 설치 패키지와
+  그 설치본(`wbms:0.13`).
+- GPU: v2 는 빈 메모리가 23,000 MiB 이상일 때만 GPU 로 돈다. 이 서버 GPU 는 다른 서비스와 같이 쓰므로(전환 때 빈 메모리
+  23,590 MiB) 조금만 모자라도 CPU 로 내려가고, 그러면 Umbra 0.5 m 한 장이 30분쯤 걸린다.
+- ④ 게이트 보정은 그날 수위계 값을 WAMIS 에서 받는다. 서버에서 밖으로 나가는 통신이 있어야 한다(이 서버는 된다).
+
+전환 전에 같은 서버에서 시험용 인스턴스(같은 이미지, 다른 이름·포트, 끝난 뒤 지움)로 세 장면을 끝까지 돌렸다(GPU).
+
+| 장면 | 넣은 방식 | 탐지 | 전체 | 전달 지도와 다른 화소 | 수위(③ 판독 → ④ 보정) |
+|---|---|---|---|---|---|
+| 대청 PlanetScope 2026-09-27 | 파일 올리기(메타 없음) | 19초 | 37초 | 153 / 55,087,110 | `daecheong` 73.976 → 72.2965 m, `jojeongji` 29.691 → 28.1655 m (전달 값과 같음) |
+| 대청 Umbra 0.5 m 2026-09-28 | 파일 올리기(메타 없음) | 95초 | 113초 | 0 / 360,724,248 | `jojeongji` 29.182 → 28.2853 m (전달 값과 같음) |
+| 부산 ICEYE 2020-04-16 | 서버 경로 + 가림 지도 | 48초 | 84초 | 688 / 504,540,960 | 5지점 중 4지점 보정. `hupo` EL 0.8015, `yangsan` EL 4.8883, `hagueon_in` EL 0.8835 m (전달 값과 같음) |
+
 ## 환경변수 (백엔드·UI가 읽는 것 전부)
 
 | 변수 | 읽는 곳 | 기본값 | 용도 |
@@ -384,7 +411,8 @@ compose(`docker-compose.yml`, 설치 패키지는 `packaging/docker-compose.yml`
 | `REGIONS_DIR` | backend | `<repo>/regions` | 내장 지역 레지스트리 |
 | `REGIONS_USER_DIR` | backend | `backend/data/regions` (compose: `/app/backend/data/regions`) | 운영 중 추가·재학습한 지역 |
 | `BACKEND_WBMS_CATALOG_JSON` | backend | `backend/app/wbms/catalog.json` | 센서·테스트베드 카탈로그 |
-| `BACKEND_WBMS_IMAGE` / `_DOCKER_BIN` | backend | `wbms:0.13` / `docker` | 인도 컨테이너 |
+| `BACKEND_WBMS_IMAGE` / `_DOCKER_BIN` | backend | `wbms:0.13` / `docker` (compose: `${WBMS_IMAGE:-wbms:0.13}`) | 인도 컨테이너. `wbms:v2` 로 두면 v2 엔진 — 위 '탐지 엔진을 WBMS v2 로' 절 |
+| `BACKEND_WBMS_ENGINE` / `_V2_REF_DIR` / `_CPU_RUNTIME` | backend | `auto` / `data/wbms_v2` / 없음 (compose: `${WBMS_ENGINE:-auto}`, `${WBMS_CPU_RUNTIME:-}`) | 엔진 세대(태그로 못 가릴 때만), v2 기준 폴더, CPU 실행용 docker 런타임 — `backend/README.md` "WBMS v2 엔진" 절 |
 | `BACKEND_WBMS_HANDOVER_DIR` | backend | `data/incoming/handover` | 인수 패키지 |
 | `BACKEND_WBMS_JOBS_DIR` | backend | `data/wbms_jobs` (compose: `/app/backend/data/wbms_jobs`) | 탐지 잡 상태 — **쓰기 가능해야 함** |
 | `BACKEND_WBMS_WB_DIR` / `_FUSION_DIR` | backend | `data/wbms_runs/wb` / `…/fusion` (compose 융합: `/app/backend/data/wbms_fusion`) | 마스크 캐시(읽기) / 융합 작업공간(쓰기) |
